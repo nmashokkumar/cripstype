@@ -126,4 +126,31 @@ class DictationProtocolTest {
         )
         assertFalse(CrispStateCoordinator.visibility.value.shouldShowBubble)
     }
+
+    @Test
+    fun historyFifoOps_capsAt15AndReturnsEvictedEntries() {
+        var list = emptyList<HistoryRecord>()
+        val allEvicted = mutableListOf<String>()
+        for (i in 1..17) {
+            val rec = HistoryRecord(
+                id = "h-$i",
+                text = "Sample $i",
+                rawText = "uh sample $i",
+                appTag = "WhatsApp",
+                contextUsed = "personal",
+                styleUsed = "very_casual",
+                timestampMs = i.toLong() * 1000L,
+                durationMs = 1000L,
+                fillerRemovedCount = 1,
+                audioFileName = "h-$i.wav",
+            )
+            val (kept, evicted) = HistoryFifoOps.appendWithFifoLimit(list, rec)
+            list = kept
+            allEvicted.addAll(evicted.map { it.id })
+        }
+        assertEquals(15, list.size)
+        assertEquals("h-17", list.first().id)
+        assertEquals("h-3", list.last().id)
+        assertEquals(listOf("h-1", "h-2"), allEvicted)
+    }
 }

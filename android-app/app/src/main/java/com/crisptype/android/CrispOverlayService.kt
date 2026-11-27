@@ -90,6 +90,7 @@ class CrispOverlayService : LifecycleService() {
         CrispStateCoordinator.setOverlayEnabled(settings.overlayEnabled)
 
         engine = DictationEngine(settings, lifecycleScope) { done ->
+            HistoryStore.get(applicationContext).recordDictation(done)
             lifecycleScope.launch {
                 val inserted = CrispStateCoordinator.insertIntoActiveField(done.result.formattedText)
                 if (!inserted) {
