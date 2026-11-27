@@ -387,7 +387,12 @@ private fun CrispTypeShell(
                         onRequestMic = requestPermissions,
                         onOpenSettings = { settingsOpen = true },
                     )
-                    CrispNavPage.Insights -> InsightsScreen(records = records, palette = palette)
+                    CrispNavPage.Insights -> InsightsScreen(
+                        records = records,
+                        palette = palette,
+                        onGoToDictation = { activePage = CrispNavPage.Dictation },
+                        onCustomizeStyles = { activePage = CrispNavPage.Style },
+                    )
                     CrispNavPage.Dictionary -> DictionaryScreen(settings = settings, palette = palette)
                     CrispNavPage.Style -> StyleScreen(settings = settings, palette = palette)
                     CrispNavPage.Diagnostics -> DiagnosticsScreen(engine = engine, palette = palette)

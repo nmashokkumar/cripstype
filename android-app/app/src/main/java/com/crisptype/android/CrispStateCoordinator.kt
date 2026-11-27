@@ -29,16 +29,27 @@ object CrispStateCoordinator {
     private val _visibility = MutableStateFlow(OverlayVisibilityState())
     val visibility: StateFlow<OverlayVisibilityState> = _visibility.asStateFlow()
 
-    @Volatile
-    private var textInserterRef: WeakReference<(suspend (String) -> Boolean)>? = null
+    interface TextInserter {
+        suspend fun insertText(text: String): Boolean
+    }
 
-    fun registerTextInserter(inserter: (suspend (String) -> Boolean)?) {
+    @Volatile
+    private var textInserterRef: WeakReference<TextInserter>? = null
+
+    fun registerTextInserter(inserter: TextInserter?) {
         textInserterRef = inserter?.let { WeakReference(it) }
     }
 
     suspend fun insertIntoActiveField(text: String): Boolean {
-        val fn = textInserterRef?.get() ?: return false
-        return runCatching { fn(text) }.getOrDefault(false)
+        val inserter = textInserterRef?.get()
+        if (inserter == null) {
+            DiagnosticsLog.record("INSERT", "Accessibility service not connected; copied to clipboard", isError = true)
+            return false
+        }
+        return runCatching { inserter.insertText(text) }.getOrElse { err ->
+            DiagnosticsLog.record("INSERT", "Insert failed: ${err.message ?: "unknown"}", isError = true)
+            false
+        }
     }
 
     fun setOverlayEnabled(enabled: Boolean) {
