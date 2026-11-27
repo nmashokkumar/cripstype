@@ -34,6 +34,14 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_TIPS_DISMISSED, false)
         set(value) = prefs.edit().putBoolean(KEY_TIPS_DISMISSED, value).apply()
 
+    /** "direct" (auto-insert via Accessibility/IME with clipboard fallback) or "clipboard" (copy only). */
+    var pasteMode: String
+        get() = prefs.getString(KEY_PASTE_MODE, PASTE_MODE_DIRECT) ?: PASTE_MODE_DIRECT
+        set(value) {
+            val clean = if (value == PASTE_MODE_CLIPBOARD) PASTE_MODE_CLIPBOARD else PASTE_MODE_DIRECT
+            prefs.edit().putString(KEY_PASTE_MODE, clean).apply()
+        }
+
     fun getStyleForCategory(category: String): String {
         val key = "style_$category"
         val default = when (category) {
@@ -110,8 +118,11 @@ class SettingsStore(context: Context) {
         private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_TIPS_DISMISSED = "tips_dismissed"
+        private const val KEY_PASTE_MODE = "paste_mode"
         private const val KEY_DICTIONARY = "custom_dictionary"
         private const val KEY_DICT_SEEDED = "dict_seeded_v1"
+        const val PASTE_MODE_DIRECT = "direct"
+        const val PASTE_MODE_CLIPBOARD = "clipboard"
         const val DEFAULT_SERVER_URL = "https://8000-agq75oq6i7eazd5pahfhehvvj4.instabox.tech"
     }
 }

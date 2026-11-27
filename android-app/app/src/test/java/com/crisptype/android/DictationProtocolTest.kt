@@ -19,6 +19,7 @@ class DictationProtocolTest {
             "https://example.com/api/v1/transcribe",
             DictationProtocol.deriveBatchTranscribeUrl("https://example.com/api/v1/meetings/transcribe"),
         )
+        assertTrue(runCatching { DictationProtocol.deriveWsUrl("file:///etc/passwd") }.isFailure)
     }
 
     @Test

@@ -99,12 +99,19 @@ class CrispOverlayService : LifecycleService() {
         engine = DictationEngine(settings, lifecycleScope) { done ->
             HistoryStore.get(applicationContext).recordDictation(done)
             lifecycleScope.launch {
-                val inserted = CrispStateCoordinator.insertIntoActiveField(done.result.formattedText)
-                if (!inserted) {
-                    val clip = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                val clip = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                if (settings.pasteMode == SettingsStore.PASTE_MODE_CLIPBOARD) {
                     clip?.setPrimaryClip(
                         android.content.ClipData.newPlainText("CrispType", done.result.formattedText)
                     )
+                    DiagnosticsLog.record("PASTE", "Copied to clipboard (clipboard mode)")
+                } else {
+                    val inserted = CrispStateCoordinator.insertIntoActiveField(done.result.formattedText)
+                    if (!inserted) {
+                        clip?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("CrispType", done.result.formattedText)
+                        )
+                    }
                 }
                 delay(1100L)
                 engine.resetToIdle()

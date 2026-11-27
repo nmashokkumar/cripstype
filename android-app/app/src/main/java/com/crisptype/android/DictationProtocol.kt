@@ -58,6 +58,15 @@ object DictationProtocol {
             .removeSuffix("/health")
             .trimEnd('/')
         require(trimmed.isNotEmpty()) { "Server URL cannot be empty" }
+        val lower = trimmed.lowercase()
+        if (lower.contains("://")) {
+            require(
+                lower.startsWith("https://") ||
+                    lower.startsWith("http://") ||
+                    lower.startsWith("wss://") ||
+                    lower.startsWith("ws://")
+            ) { "Unsupported URL scheme" }
+        }
         return trimmed
     }
 

@@ -10,12 +10,12 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
+import kotlinx.coroutines.delay
 
 /**
  * Lightweight Android 14+ accessibility monitor marked as isAccessibilityTool=true.
- * Subscribes only to TYPE_WINDOWS_CHANGED + AccessibilityService.InputMethod callbacks,
- * showing the floating button strictly when the soft keyboard is visible and hiding it
- * immediately in banking, UPI, password, launcher, or file screens.
+ * Verifies every insertion attempt and falls back automatically from InputConnection.commitText()
+ * to cursor-preserving ACTION_SET_TEXT and ACTION_PASTE so auto-paste works across all apps.
  */
 class CrispAccessibilityService : AccessibilityService() {
 
@@ -79,36 +79,112 @@ class CrispAccessibilityService : AccessibilityService() {
         )
     }
 
-    fun commitDictatedText(text: String): Boolean {
-        if (text.isBlank()) return false
+    private fun findEditableFocusedNode(): AccessibilityNodeInfo? {
+        val focusInput = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (focusInput != null && focusInput.isEditable && !focusInput.isPassword) {
+            return focusInput
+        }
+        val winList = runCatching { windows }.getOrNull().orEmpty()
+        for (w in winList) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = runCatching { w.root }.getOrNull() ?: continue
+            val found = findEditableNodeDfs(root)
+            if (found != null) return found
+        }
+        return null
+    }
 
+    private fun findEditableNodeDfs(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isEditable && !node.isPassword && (node.isFocused || node.isAccessibilityFocused)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val hit = findEditableNodeDfs(child)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun computeSpacedInsertion(existing: String, insertion: String, isHint: Boolean): String {
+        if (isHint || existing.isEmpty()) return insertion
+        val last = existing.last()
+        return if (last.isWhitespace()) insertion else " $insertion"
+    }
+
+    suspend fun commitDictatedText(text: String): Boolean {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return false
+
+        // Safety check right at insertion time
+        evaluateWindows()
         val state = CrispStateCoordinator.visibility.value
-        if (state.isRestrictedBankingApp || state.isPasswordField) return false
+        if (state.isRestrictedBankingApp || state.isPasswordField) {
+            DiagnosticsLog.record("INSERT", "Skipped: banking/password protection", isError = false)
+            return false
+        }
 
-        // 1. Primary path: Android 13+/14+ AccessibilityService InputMethod commitText()
+        val focused = findEditableFocusedNode()
+        val isHint = focused?.isShowingHintText == true
+        val beforeText = if (focused != null && !isHint) focused.text?.toString().orEmpty() else ""
+        val spaced = computeSpacedInsertion(beforeText, cleanText, isHint)
+
+        // 1. Primary path: Android 13+/14+ InputMethod commitText() with real verification
         val ic = activeInputMethod?.currentInputConnection
         if (ic != null) {
-            val ok = runCatching { ic.commitText(text, 1, null) }.isSuccess
-            if (ok) return true
+            val committedNoThrow = runCatching { ic.commitText(spaced, 1, null) }.isSuccess
+            if (committedNoThrow) {
+                if (focused != null) {
+                    delay(70L)
+                    focused.refresh()
+                    val afterText = if (focused.isShowingHintText) "" else focused.text?.toString().orEmpty()
+                    if (afterText.length > beforeText.length || afterText.contains(cleanText.take(12))) {
+                        DiagnosticsLog.record("INSERT", "Inserted via InputConnection.commitText")
+                        return true
+                    }
+                    DiagnosticsLog.record("INSERT", "commitText silent no-op; trying ACTION_SET_TEXT")
+                } else {
+                    DiagnosticsLog.record("INSERT", "Sent via InputConnection.commitText")
+                    return true
+                }
+            }
         }
 
-        // 2. Fallback path: AccessibilityNodeInfo ACTION_PASTE / ACTION_SET_TEXT
-        val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-        if (focused != null && !focused.isPassword && focused.isEditable) {
-            val clip = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clip?.setPrimaryClip(ClipData.newPlainText("CrispType", text))
-            if (focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+        // 2. Fallback path: Direct cursor-aware ACTION_SET_TEXT (no clipboard clobber)
+        if (focused != null && focused.isEditable && !focused.isPassword) {
+            val startIdx = focused.textSelectionStart.takeIf { it in 0..beforeText.length } ?: beforeText.length
+            val endIdx = focused.textSelectionEnd.takeIf { it in startIdx..beforeText.length } ?: startIdx
+            val insertAtCursor = computeSpacedInsertion(beforeText.substring(0, startIdx), cleanText, isHint)
+            val newText = buildString {
+                append(beforeText, 0, startIdx)
+                append(insertAtCursor)
+                append(beforeText, endIdx, beforeText.length)
+            }
+            val setArgs = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
+            }
+            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) {
+                val cursorEnd = startIdx + insertAtCursor.length
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursorEnd)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursorEnd)
+                }
+                focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                DiagnosticsLog.record("INSERT", "Inserted directly via ACTION_SET_TEXT")
                 return true
             }
-            val existing = focused.text?.toString().orEmpty()
-            val merged = if (existing.isBlank()) text else "$existing $text"
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, merged)
-            }
-            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+
+            // 3. Final fallback: Clipboard + ACTION_PASTE
+            val clip = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clip?.setPrimaryClip(ClipData.newPlainText("CrispType", spaced))
+            delay(30L)
+            if (focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                DiagnosticsLog.record("INSERT", "Inserted via ACTION_PASTE")
                 return true
             }
         }
+
+        DiagnosticsLog.record("INSERT", "No editable node accepted direct insert", isError = true)
         return false
     }
 

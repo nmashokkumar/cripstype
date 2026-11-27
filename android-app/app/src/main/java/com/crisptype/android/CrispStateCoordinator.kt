@@ -30,13 +30,13 @@ object CrispStateCoordinator {
     val visibility: StateFlow<OverlayVisibilityState> = _visibility.asStateFlow()
 
     @Volatile
-    private var textInserterRef: WeakReference<((String) -> Boolean)>? = null
+    private var textInserterRef: WeakReference<(suspend (String) -> Boolean)>? = null
 
-    fun registerTextInserter(inserter: ((String) -> Boolean)?) {
+    fun registerTextInserter(inserter: (suspend (String) -> Boolean)?) {
         textInserterRef = inserter?.let { WeakReference(it) }
     }
 
-    fun insertIntoActiveField(text: String): Boolean {
+    suspend fun insertIntoActiveField(text: String): Boolean {
         val fn = textInserterRef?.get() ?: return false
         return runCatching { fn(text) }.getOrDefault(false)
     }

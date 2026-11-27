@@ -627,6 +627,7 @@ fun SettingsDialog(
     var serverUrl by remember { mutableStateOf(settings.serverUrl) }
     var apiKey by remember { mutableStateOf(settings.apiKey) }
     var overlayEnabled by remember { mutableStateOf(settings.overlayEnabled) }
+    var pasteMode by remember { mutableStateOf(settings.pasteMode) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -699,6 +700,26 @@ fun SettingsDialog(
                             }
                         },
                     )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Paste Method", color = palette.text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            SettingsStore.PASTE_MODE_DIRECT to "Direct Auto-Paste",
+                            SettingsStore.PASTE_MODE_CLIPBOARD to "Clipboard Only",
+                        ).forEach { (mode, label) ->
+                            StyleChip(
+                                label = label,
+                                active = pasteMode == mode,
+                                palette = palette,
+                                onClick = {
+                                    pasteMode = mode
+                                    settings.pasteMode = mode
+                                },
+                            )
+                        }
+                    }
                 }
 
                 OutlinedButton(
