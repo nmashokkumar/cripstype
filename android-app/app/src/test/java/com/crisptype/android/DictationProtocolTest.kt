@@ -100,4 +100,30 @@ class DictationProtocolTest {
             )
         )
     }
+
+    @Test
+    fun stateCoordinator_hidesBubbleForBankingAndPassword() {
+        CrispStateCoordinator.setOverlayEnabled(true)
+        CrispStateCoordinator.updateFocusState(
+            inputFocused = true,
+            keyboardVisible = true,
+            activePackage = "com.whatsapp",
+            isPasswordField = false,
+            isRestrictedBankingApp = false,
+        )
+        assertTrue(CrispStateCoordinator.visibility.value.shouldShowBubble)
+
+        CrispStateCoordinator.updateFocusState(
+            activePackage = "com.enstage.wibmo.hdfc",
+            isRestrictedBankingApp = true,
+        )
+        assertFalse(CrispStateCoordinator.visibility.value.shouldShowBubble)
+
+        CrispStateCoordinator.updateFocusState(
+            activePackage = "com.whatsapp",
+            isRestrictedBankingApp = false,
+            isPasswordField = true,
+        )
+        assertFalse(CrispStateCoordinator.visibility.value.shouldShowBubble)
+    }
 }

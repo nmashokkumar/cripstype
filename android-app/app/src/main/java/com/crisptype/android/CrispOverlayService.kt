@@ -1,0 +1,447 @@
+package com.crisptype.android
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
+import android.os.IBinder
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/**
+ * Persistent foreground host that pre-attaches a single ComposeView overlay once via WindowManager
+ * and toggles its visibility/touchability reactively via StateFlow (zero window-creation lag).
+ */
+class CrispOverlayService : LifecycleService() {
+
+    private lateinit var windowManager: WindowManager
+    private lateinit var settings: SettingsStore
+    private lateinit var engine: DictationEngine
+    private var overlayView: ComposeView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private val viewTreeOwner = OverlayViewTreeOwner()
+
+    override fun onCreate() {
+        super.onCreate()
+        viewTreeOwner.onCreate()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        settings = SettingsStore(applicationContext)
+        CrispStateCoordinator.setOverlayEnabled(settings.overlayEnabled)
+
+        engine = DictationEngine(settings, lifecycleScope) { done ->
+            lifecycleScope.launch {
+                val inserted = CrispStateCoordinator.insertIntoActiveField(done.result.formattedText)
+                if (!inserted) {
+                    val clip = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    clip?.setPrimaryClip(
+                        android.content.ClipData.newPlainText("CrispType", done.result.formattedText)
+                    )
+                }
+                delay(1200L)
+                engine.resetToIdle()
+            }
+        }
+
+        ensureNotificationChannel()
+        startForeground(
+            NOTIFICATION_ID,
+            buildNotification("CrispType overlay ready"),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
+
+        attachOverlayOnce()
+        observeVisibilityAndEngine()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
+
+    override fun onDestroy() {
+        overlayView?.let { v ->
+            runCatching { windowManager.removeView(v) }
+        }
+        overlayView = null
+        viewTreeOwner.onDestroy()
+        super.onDestroy()
+    }
+
+    private fun attachOverlayOnce() {
+        if (overlayView != null || !Settings.canDrawOverlays(this)) return
+
+        val metrics = resources.displayMetrics
+        val defaultX = (metrics.widthPixels / 2) - (metrics.density * 72).roundToInt()
+        val defaultY = (metrics.heightPixels * 0.62f).roundToInt()
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = defaultX
+            y = defaultY
+        }
+
+        val view = ComposeView(this).apply {
+            visibility = View.GONE
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setViewTreeLifecycleOwner(viewTreeOwner)
+            setViewTreeViewModelStoreOwner(viewTreeOwner)
+            setViewTreeSavedStateRegistryOwner(viewTreeOwner)
+            setContent {
+                val uiState by engine.state.collectAsState()
+                val bars by engine.waveformBars.collectAsState()
+                val vis by CrispStateCoordinator.visibility.collectAsState()
+                FloatingDictationPill(
+                    uiState = uiState,
+                    bars = bars,
+                    appLabel = DictationProtocol.classifyPackage(vis.activePackage).appName,
+                    onTap = {
+                        when (uiState) {
+                            is DictationUiState.Listening -> {
+                                engine.stop()
+                                startForeground(
+                                    NOTIFICATION_ID,
+                                    buildNotification("Polishing transcript…"),
+                                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                                )
+                            }
+                            is DictationUiState.Transcribing -> Unit
+                            else -> {
+                                if (ContextCompat.checkSelfPermission(
+                                        this@CrispOverlayService,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    val openApp = Intent(this@CrispOverlayService, MainActivity::class.java).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    startActivity(openApp)
+                                } else {
+                                    startForeground(
+                                        NOTIFICATION_ID,
+                                        buildNotification("Listening…"),
+                                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                                    )
+                                    engine.start(vis.activePackage)
+                                }
+                            }
+                        }
+                    },
+                    onDrag = { dx, dy ->
+                        val p = this@CrispOverlayService.layoutParams ?: return@FloatingDictationPill
+                        p.x += dx.roundToInt()
+                        p.y += dy.roundToInt()
+                        runCatching { windowManager.updateViewLayout(this, p) }
+                    },
+                )
+            }
+        }
+
+        layoutParams = params
+        overlayView = view
+        runCatching { windowManager.addView(view, params) }
+    }
+
+    private fun observeVisibilityAndEngine() {
+        lifecycleScope.launch {
+            combine(CrispStateCoordinator.visibility, engine.state) { vis, eng ->
+                vis to eng
+            }.collectLatest { (vis, eng) ->
+                val v = overlayView ?: return@collectLatest
+                val p = layoutParams ?: return@collectLatest
+
+                val keepVisibleForStatus = eng !is DictationUiState.Idle && !vis.isRestrictedBankingApp
+                val visibleNow = vis.shouldShowBubble || keepVisibleForStatus
+
+                val targetVis = if (visibleNow) View.VISIBLE else View.GONE
+                val desiredFlags = if (visibleNow) {
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                } else {
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                }
+
+                if (v.visibility != targetVis || p.flags != desiredFlags) {
+                    v.visibility = targetVis
+                    p.flags = desiredFlags
+                    runCatching { windowManager.updateViewLayout(v, p) }
+                }
+
+                if (eng is DictationUiState.Error) {
+                    delay(2800L)
+                    engine.resetToIdle()
+                }
+            }
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        val mgr = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "CrispType Dictation Overlay",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        mgr.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("CrispType Active")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(openAppIntent)
+            .setOngoing(true)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "crisptype_overlay"
+        private const val NOTIFICATION_ID = 4102
+        const val ACTION_STOP = "com.crisptype.android.STOP_OVERLAY"
+
+        fun start(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, CrispOverlayService::class.java)
+            context.startForegroundService(intent)
+        }
+    }
+}
+
+@Composable
+private fun FloatingDictationPill(
+    uiState: DictationUiState,
+    bars: List<Float>,
+    appLabel: String,
+    onTap: () -> Unit,
+    onDrag: (Float, Float) -> Unit,
+) {
+    val bgColor = when (uiState) {
+        is DictationUiState.Error -> Color(0xFF3B1214)
+        is DictationUiState.Done -> Color(0xFF132A1B)
+        else -> Color(0xF2141310)
+    }
+    val borderColor = when (uiState) {
+        is DictationUiState.Listening -> Color(0xFF60A5FA)
+        is DictationUiState.Error -> Color(0xFFF87171)
+        is DictationUiState.Done -> Color(0xFF34D399)
+        else -> Color(0x44FFFFFF)
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .border(1.2.dp, borderColor, RoundedCornerShape(999.dp))
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    onDrag(dragAmount.x, dragAmount.y)
+                }
+            }
+            .clickable { onTap() }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when (uiState) {
+            is DictationUiState.Idle -> {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2563EB)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = "Dictate",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = appLabel,
+                    color = Color(0xFFE5E7EB),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            is DictationUiState.Listening -> {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = "Stop",
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                ) {
+                    bars.forEach { level ->
+                        val h by animateFloatAsState(targetValue = 4f + level * 16f, label = "bar")
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(h.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0xFF60A5FA)),
+                        )
+                    }
+                }
+            }
+
+            is DictationUiState.Transcribing -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = Color(0xFF60A5FA),
+                )
+                Text(
+                    text = "Polishing…",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            is DictationUiState.Done -> {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Pasted",
+                    tint = Color(0xFF34D399),
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Inserted",
+                    color = Color(0xFF34D399),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            is DictationUiState.Error -> {
+                Text(
+                    text = uiState.message.take(28),
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+private class OverlayViewTreeOwner : SavedStateRegistryOwner, ViewModelStoreOwner {
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val savedStateController = SavedStateRegistryController.create(this)
+    private val store = ViewModelStore()
+
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+    override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
+    override val viewModelStore: ViewModelStore get() = store
+
+    fun onCreate() {
+        savedStateController.performRestore(null)
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+    }
+
+    fun onDestroy() {
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+        store.clear()
+    }
+}

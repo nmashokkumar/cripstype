@@ -1,0 +1,79 @@
+package com.crisptype.android
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.lang.ref.WeakReference
+
+data class OverlayVisibilityState(
+    val overlayEnabled: Boolean = true,
+    val accessibilityConnected: Boolean = false,
+    val inputFocused: Boolean = false,
+    val keyboardVisible: Boolean = false,
+    val activePackage: String = "",
+    val isPasswordField: Boolean = false,
+    val isRestrictedBankingApp: Boolean = false,
+) {
+    val shouldShowBubble: Boolean
+        get() = overlayEnabled &&
+            !isRestrictedBankingApp &&
+            !isPasswordField &&
+            (inputFocused || keyboardVisible)
+}
+
+object CrispStateCoordinator {
+    private val _visibility = MutableStateFlow(OverlayVisibilityState())
+    val visibility: StateFlow<OverlayVisibilityState> = _visibility.asStateFlow()
+
+    @Volatile
+    private var textInserterRef: WeakReference<((String) -> Boolean)>? = null
+
+    fun registerTextInserter(inserter: ((String) -> Boolean)?) {
+        textInserterRef = inserter?.let { WeakReference(it) }
+    }
+
+    fun insertIntoActiveField(text: String): Boolean {
+        val fn = textInserterRef?.get() ?: return false
+        return runCatching { fn(text) }.getOrDefault(false)
+    }
+
+    fun setOverlayEnabled(enabled: Boolean) {
+        _visibility.update { it.copy(overlayEnabled = enabled) }
+    }
+
+    fun setAccessibilityConnected(connected: Boolean) {
+        _visibility.update {
+            if (!connected) {
+                it.copy(
+                    accessibilityConnected = false,
+                    inputFocused = false,
+                    keyboardVisible = false,
+                    isRestrictedBankingApp = false,
+                    isPasswordField = false,
+                )
+            } else {
+                it.copy(accessibilityConnected = true)
+            }
+        }
+    }
+
+    fun updateFocusState(
+        inputFocused: Boolean? = null,
+        keyboardVisible: Boolean? = null,
+        activePackage: String? = null,
+        isPasswordField: Boolean? = null,
+        isRestrictedBankingApp: Boolean? = null,
+    ) {
+        _visibility.update { cur ->
+            val pkg = activePackage ?: cur.activePackage
+            cur.copy(
+                inputFocused = inputFocused ?: cur.inputFocused,
+                keyboardVisible = keyboardVisible ?: cur.keyboardVisible,
+                activePackage = pkg,
+                isPasswordField = isPasswordField ?: cur.isPasswordField,
+                isRestrictedBankingApp = isRestrictedBankingApp ?: BankingAppDetector.isRestrictedPackage(pkg),
+            )
+        }
+    }
+}

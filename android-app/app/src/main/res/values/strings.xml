@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CrispType</string>
+    <string name="accessibility_service_description">Shows CrispType voice dictation pill when a text field is focused and inserts dictated text directly. Automatically hides in banking, UPI, and password fields.</string>
+    <string name="accessibility_service_summary">Instant voice dictation bubble for text fields (auto-hides in banking &amp; password screens)</string>
+</resources>

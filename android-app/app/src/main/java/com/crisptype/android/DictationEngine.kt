@@ -19,6 +19,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -26,13 +27,20 @@ sealed interface DictationUiState {
     data object Idle : DictationUiState
     data object Listening : DictationUiState
     data object Transcribing : DictationUiState
-    data class Done(val result: TranscriptResult) : DictationUiState
+    data class Done(
+        val result: TranscriptResult,
+        val pcmBytes: ByteArray = ByteArray(0),
+        val appName: String = "General",
+        val category: String = "other",
+        val styleUsed: String = "standard",
+    ) : DictationUiState
     data class Error(val message: String) : DictationUiState
 }
 
 class DictationEngine(
     private val settings: SettingsStore,
     private val scope: CoroutineScope,
+    private val onDictationCompleted: ((DictationUiState.Done) -> Unit)? = null,
 ) {
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -42,21 +50,32 @@ class DictationEngine(
     private val _state = MutableStateFlow<DictationUiState>(DictationUiState.Idle)
     val state: StateFlow<DictationUiState> = _state.asStateFlow()
 
+    private val _waveformBars = MutableStateFlow(List(8) { 0.18f })
+    val waveformBars: StateFlow<List<Float>> = _waveformBars.asStateFlow()
+
     private val recording = AtomicBoolean(false)
     private var captureJob: Job? = null
     private var activeSocket: WebSocket? = null
     private var packetsSent = 0
     private var bytesSent = 0
     private var finalDeferred: CompletableDeferred<TranscriptResult>? = null
+    private val pcmStream = ByteArrayOutputStream(32_768)
+    private var lastAppInfo = AppContextInfo("General", "other", "standard")
+    private var lastStyleUsed = "standard"
 
     @SuppressLint("MissingPermission")
     fun start(appPackage: String = "") {
         if (!recording.compareAndSet(false, true)) return
         _state.value = DictationUiState.Listening
+        _waveformBars.value = List(8) { 0.22f }
         packetsSent = 0
         bytesSent = 0
+        synchronized(pcmStream) { pcmStream.reset() }
 
         val appInfo = DictationProtocol.classifyPackage(appPackage)
+        lastAppInfo = appInfo
+        lastStyleUsed = settings.getStyleForCategory(appInfo.category)
+
         val wsUrl = runCatching { DictationProtocol.deriveWsUrl(settings.serverUrl) }
             .getOrElse {
                 recording.set(false)
@@ -70,34 +89,35 @@ class DictationEngine(
         val request = Request.Builder().url(wsUrl).build()
         val socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val stylePreset = settings.getStyleForCategory(appInfo.category)
                 val handshake = DictationProtocol.buildStartHandshake(
                     apiKey = settings.apiKey,
                     appName = appInfo.appName,
                     appCategory = appInfo.category,
-                    preset = stylePreset,
+                    preset = lastStyleUsed,
                     dictionary = settings.getDictionary(),
                 )
                 webSocket.send(handshake)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val parsed = DictationProtocol.parseServerMessage(text)
-                parsed.onSuccess { res ->
-                    if (res != null) {
-                        deferred.complete(res)
-                        webSocket.close(1000, "done")
+                DictationProtocol.parseServerMessage(text)
+                    .onSuccess { res ->
+                        if (res != null) {
+                            deferred.complete(res)
+                            webSocket.close(1000, "done")
+                        }
                     }
-                }.onFailure { err ->
-                    deferred.completeExceptionally(err)
-                    webSocket.close(1011, "error")
-                }
+                    .onFailure { err ->
+                        deferred.completeExceptionally(err)
+                        webSocket.close(1011, "error")
+                    }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 deferred.completeExceptionally(t)
                 if (recording.get()) {
                     recording.set(false)
+                    _waveformBars.value = List(8) { 0.18f }
                     _state.value = DictationUiState.Error(t.message ?: "WebSocket connection failed")
                 }
             }
@@ -127,18 +147,31 @@ class DictationEngine(
             }
 
             val buffer = ByteArray(DictationProtocol.PACKET_BYTES)
+            var lastBarsAt = 0L
             recorder.startRecording()
             try {
                 while (recording.get()) {
                     val read = recorder.read(buffer, 0, buffer.size)
                     if (read > 0) {
+                        synchronized(pcmStream) {
+                            if (pcmStream.size() < 16_000 * 2 * 180) {
+                                pcmStream.write(buffer, 0, read)
+                            }
+                        }
                         val ok = socket.send(buffer.toByteString(0, read))
                         if (!ok) break
                         packetsSent++
                         bytesSent += read
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastBarsAt >= 60L) {
+                            lastBarsAt = now
+                            _waveformBars.value = DictationProtocol.computeRmsBars(buffer, read)
+                        }
                     }
                 }
             } finally {
+                _waveformBars.value = List(8) { 0.18f }
                 runCatching { recorder.stop() }
                 recorder.release()
             }
@@ -161,11 +194,26 @@ class DictationEngine(
             }
 
             if (result != null) {
-                _state.value = DictationUiState.Done(result)
+                val captured = synchronized(pcmStream) { pcmStream.toByteArray() }
+                val done = DictationUiState.Done(
+                    result = result,
+                    pcmBytes = captured,
+                    appName = lastAppInfo.appName,
+                    category = lastAppInfo.category,
+                    styleUsed = lastStyleUsed,
+                )
+                _state.value = done
+                onDictationCompleted?.invoke(done)
             } else if (_state.value is DictationUiState.Transcribing) {
                 _state.value = DictationUiState.Error("Transcription timed out")
             }
             activeSocket = null
+        }
+    }
+
+    fun resetToIdle() {
+        if (!recording.get()) {
+            _state.value = DictationUiState.Idle
         }
     }
 }
