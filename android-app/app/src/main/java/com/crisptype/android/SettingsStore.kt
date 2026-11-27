@@ -26,6 +26,14 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_OVERLAY_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, value).apply()
 
+    var darkTheme: Boolean
+        get() = prefs.getBoolean(KEY_DARK_THEME, true)
+        set(value) = prefs.edit().putBoolean(KEY_DARK_THEME, value).apply()
+
+    var tipsDismissed: Boolean
+        get() = prefs.getBoolean(KEY_TIPS_DISMISSED, false)
+        set(value) = prefs.edit().putBoolean(KEY_TIPS_DISMISSED, value).apply()
+
     fun getStyleForCategory(category: String): String {
         val key = "style_$category"
         val default = when (category) {
@@ -85,6 +93,8 @@ class SettingsStore(context: Context) {
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_TIPS_DISMISSED = "tips_dismissed"
         private const val KEY_DICTIONARY = "custom_dictionary"
         const val DEFAULT_SERVER_URL = "https://8000-agq75oq6i7eazd5pahfhehvvj4.instabox.tech"
     }

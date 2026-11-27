@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,6 +20,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,7 +46,7 @@ class DictationEngine(
 ) {
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val _state = MutableStateFlow<DictationUiState>(DictationUiState.Idle)
@@ -55,7 +57,8 @@ class DictationEngine(
 
     private val recording = AtomicBoolean(false)
     private var captureJob: Job? = null
-    private var activeSocket: WebSocket? = null
+    @Volatile private var activeRecorder: AudioRecord? = null
+    @Volatile private var activeSocket: WebSocket? = null
     private var packetsSent = 0
     private var bytesSent = 0
     private var finalDeferred: CompletableDeferred<TranscriptResult>? = null
@@ -79,10 +82,13 @@ class DictationEngine(
         val wsUrl = runCatching { DictationProtocol.deriveWsUrl(settings.serverUrl) }
             .getOrElse {
                 recording.set(false)
-                _state.value = DictationUiState.Error(it.message ?: "Invalid server URL")
+                val msg = it.message ?: "Invalid server URL"
+                DiagnosticsLog.record("ERROR", msg, isError = true)
+                _state.value = DictationUiState.Error(msg)
                 return
             }
 
+        DiagnosticsLog.record("CONNECT", "Connecting to $wsUrl (${appInfo.appName} / $lastStyleUsed)")
         val deferred = CompletableDeferred<TranscriptResult>()
         finalDeferred = deferred
 
@@ -96,29 +102,43 @@ class DictationEngine(
                     preset = lastStyleUsed,
                     dictionary = settings.getDictionary(),
                 )
+                DiagnosticsLog.record("WS START", "app=${appInfo.appName}, style=$lastStyleUsed")
                 webSocket.send(handshake)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 DictationProtocol.parseServerMessage(text)
                     .onSuccess { res ->
-                        if (res != null) {
+                        if (res == null) {
+                            if (text.contains("\"ready\"")) {
+                                DiagnosticsLog.record("WS READY", "Server session ready")
+                            }
+                        } else {
+                            DiagnosticsLog.record(
+                                "WS FINAL",
+                                "${res.formattedText.take(60)} (${res.durationMs}ms)",
+                            )
                             deferred.complete(res)
                             webSocket.close(1000, "done")
                         }
                     }
                     .onFailure { err ->
+                        val msg = err.message ?: "Server error"
+                        DiagnosticsLog.record("ERROR", msg, isError = true)
                         deferred.completeExceptionally(err)
                         webSocket.close(1011, "error")
                     }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val msg = t.message ?: "WebSocket connection failed"
+                DiagnosticsLog.record("ERROR", "WS failure: $msg", isError = true)
                 deferred.completeExceptionally(t)
                 if (recording.get()) {
                     recording.set(false)
+                    runCatching { activeRecorder?.stop() }
                     _waveformBars.value = List(8) { 0.18f }
-                    _state.value = DictationUiState.Error(t.message ?: "WebSocket connection failed")
+                    _state.value = DictationUiState.Error(msg)
                 }
             }
         })
@@ -141,11 +161,14 @@ class DictationEngine(
 
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recording.set(false)
-                _state.value = DictationUiState.Error("Microphone initialization failed")
+                val msg = "Microphone initialization failed"
+                DiagnosticsLog.record("ERROR", msg, isError = true)
+                _state.value = DictationUiState.Error(msg)
                 recorder.release()
                 return@launch
             }
 
+            activeRecorder = recorder
             val buffer = ByteArray(DictationProtocol.PACKET_BYTES)
             var lastBarsAt = 0L
             recorder.startRecording()
@@ -159,31 +182,55 @@ class DictationEngine(
                             }
                         }
                         val ok = socket.send(buffer.toByteString(0, read))
-                        if (!ok) break
+                        if (!ok) {
+                            DiagnosticsLog.record("ERROR", "PCM packet send failed", isError = true)
+                            break
+                        }
                         packetsSent++
                         bytesSent += read
+                        if (packetsSent == 1 || packetsSent % 32 == 0) {
+                            DiagnosticsLog.record("PCM 32ms", "Sent $packetsSent packets ($bytesSent B)")
+                        }
 
                         val now = System.currentTimeMillis()
                         if (now - lastBarsAt >= 60L) {
                             lastBarsAt = now
                             _waveformBars.value = DictationProtocol.computeRmsBars(buffer, read)
                         }
+                    } else if (read < 0) {
+                        break
                     }
                 }
             } finally {
                 _waveformBars.value = List(8) { 0.18f }
+                activeRecorder = null
                 runCatching { recorder.stop() }
                 recorder.release()
             }
         }
     }
 
+    fun cancel() {
+        val wasRecording = recording.getAndSet(false)
+        if (!wasRecording && _state.value == DictationUiState.Idle) return
+        DiagnosticsLog.record("WS STOP", "Session cancelled by user")
+        runCatching { activeRecorder?.stop() }
+        runCatching { activeSocket?.close(1000, "cancelled") }
+        activeSocket = null
+        finalDeferred?.cancel()
+        finalDeferred = null
+        _waveformBars.value = List(8) { 0.18f }
+        _state.value = DictationUiState.Idle
+    }
+
     fun stop() {
         if (!recording.compareAndSet(true, false)) return
         _state.value = DictationUiState.Transcribing
+        runCatching { activeRecorder?.stop() }
 
         scope.launch(Dispatchers.IO) {
-            captureJob?.join()
+            withTimeoutOrNull(1200L) { captureJob?.join() }
+            DiagnosticsLog.record("WS STOP", "packets=$packetsSent, bytes=$bytesSent")
             activeSocket?.send(DictationProtocol.buildStopFrame(packetsSent, bytesSent))
 
             val result = withTimeoutOrNull(30_000L) {
@@ -194,17 +241,22 @@ class DictationEngine(
             }
 
             if (result != null) {
-                val captured = synchronized(pcmStream) { pcmStream.toByteArray() }
-                val done = DictationUiState.Done(
-                    result = result,
-                    pcmBytes = captured,
-                    appName = lastAppInfo.appName,
-                    category = lastAppInfo.category,
-                    styleUsed = lastStyleUsed,
-                )
-                _state.value = done
-                onDictationCompleted?.invoke(done)
+                if (result.formattedText.isBlank()) {
+                    _state.value = DictationUiState.Error("No speech detected")
+                } else {
+                    val captured = synchronized(pcmStream) { pcmStream.toByteArray() }
+                    val done = DictationUiState.Done(
+                        result = result,
+                        pcmBytes = captured,
+                        appName = lastAppInfo.appName,
+                        category = lastAppInfo.category,
+                        styleUsed = lastStyleUsed,
+                    )
+                    _state.value = done
+                    onDictationCompleted?.invoke(done)
+                }
             } else if (_state.value is DictationUiState.Transcribing) {
+                DiagnosticsLog.record("ERROR", "Transcription timed out (30s)", isError = true)
                 _state.value = DictationUiState.Error("Transcription timed out")
             }
             activeSocket = null
@@ -214,6 +266,31 @@ class DictationEngine(
     fun resetToIdle() {
         if (!recording.get()) {
             _state.value = DictationUiState.Idle
+        }
+    }
+
+    suspend fun checkServerHealth(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = settings.serverUrl.trim().trimEnd('/')
+            val healthUrl = when {
+                base.endsWith("/health") -> base
+                base.endsWith("/api/v1/meetings/transcribe") ->
+                    base.removeSuffix("/api/v1/meetings/transcribe") + "/health"
+                else -> "$base/health"
+            }
+            val req = Request.Builder().url(healthUrl).get().build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${body.take(100)}")
+                val obj = JSONObject(body)
+                val asr = obj.optString("layer1_asr", "parakeet")
+                val llm = obj.optString("layer2_llm", "qwen2.5-3b")
+                val summary = "Connected · $asr + $llm"
+                DiagnosticsLog.record("HEALTH", summary)
+                summary
+            }
+        }.onFailure { err ->
+            DiagnosticsLog.record("ERROR", "Health failed: ${err.message}", isError = true)
         }
     }
 }

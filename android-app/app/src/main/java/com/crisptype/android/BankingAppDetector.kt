@@ -72,6 +72,24 @@ object BankingAppDetector {
         return SENSITIVE_KEYWORDS.any { kw -> pkg.contains(kw) }
     }
 
+    private val NON_DICTATION_SHELL_PACKAGES = setOf(
+        "com.google.android.documentsui",
+        "com.android.documentsui",
+        "com.google.android.apps.nbu.files",
+        "com.motorola.launcher3",
+        "com.google.android.apps.nexuslauncher",
+        "com.android.launcher3",
+        "com.sec.android.app.launcher",
+        "com.miui.home",
+    )
+
+    fun isIgnoredOverlayPackage(packageName: String?): Boolean {
+        val pkg = packageName?.trim()?.lowercase().orEmpty()
+        if (pkg.isEmpty()) return false
+        if (pkg in NON_DICTATION_SHELL_PACKAGES) return true
+        return pkg.contains("launcher") || pkg.contains("inputmethod") || pkg.contains("gboard")
+    }
+
     fun isPasswordInput(inputType: Int): Boolean {
         val klass = inputType and InputType.TYPE_MASK_CLASS
         val variation = inputType and InputType.TYPE_MASK_VARIATION

@@ -13,8 +13,9 @@ import android.view.inputmethod.EditorInfo
 
 /**
  * Lightweight Android 14+ accessibility monitor marked as isAccessibilityTool=true.
- * Only subscribes to TYPE_WINDOWS_CHANGED + AccessibilityService.InputMethod callbacks,
- * immediately hiding CrispType whenever a banking/UPI app or password field is active.
+ * Subscribes only to TYPE_WINDOWS_CHANGED + AccessibilityService.InputMethod callbacks,
+ * showing the floating button strictly when the soft keyboard is visible and hiding it
+ * immediately in banking, UPI, password, launcher, or file screens.
  */
 class CrispAccessibilityService : AccessibilityService() {
 
@@ -62,9 +63,8 @@ class CrispAccessibilityService : AccessibilityService() {
         var topAppPackage: String? = null
         for (w in winList) {
             if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION && (w.isActive || w.isFocused)) {
-                val root = runCatching { w.root }.getOrNull()
-                val pkg = root?.packageName?.toString()
-                if (!pkg.isNullOrBlank() && pkg != packageName) {
+                val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
+                if (!pkg.isNullOrBlank() && pkg != packageName && !pkg.contains("inputmethod")) {
                     topAppPackage = pkg
                     break
                 }
@@ -82,7 +82,6 @@ class CrispAccessibilityService : AccessibilityService() {
     fun commitDictatedText(text: String): Boolean {
         if (text.isBlank()) return false
 
-        // Safety double-check: never write into banking/password contexts
         val state = CrispStateCoordinator.visibility.value
         if (state.isRestrictedBankingApp || state.isPasswordField) return false
 

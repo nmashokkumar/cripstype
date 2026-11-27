@@ -27,6 +27,7 @@ data class HistoryRecord(
     val durationMs: Long,
     val fillerRemovedCount: Int,
     val audioFileName: String?,
+    val flagged: Boolean = false,
 )
 
 object HistoryFifoOps {
@@ -118,6 +119,22 @@ class HistoryStore private constructor(context: Context) {
         }
     }
 
+    fun toggleFlag(id: String) {
+        synchronized(lock) {
+            val next = _records.value.map { if (it.id == id) it.copy(flagged = !it.flagged) else it }
+            saveToDisk(next)
+            _records.value = next
+        }
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            audioDir.listFiles()?.forEach { it.delete() }
+            saveToDisk(emptyList())
+            _records.value = emptyList()
+        }
+    }
+
     suspend fun retranscribe(record: HistoryRecord, settings: SettingsStore): Result<HistoryRecord> =
         withContext(Dispatchers.IO) {
             val wavFile = getAudioFile(record)
@@ -203,6 +220,7 @@ class HistoryStore private constructor(context: Context) {
                                 durationMs = o.optLong("durationMs", 400L),
                                 fillerRemovedCount = o.optInt("fillerRemovedCount", 0),
                                 audioFileName = o.optString("audioFileName", "").takeIf { it.isNotEmpty() },
+                                flagged = o.optBoolean("flagged", false),
                             )
                         )
                     }
@@ -226,6 +244,7 @@ class HistoryStore private constructor(context: Context) {
                     put("timestampMs", r.timestampMs)
                     put("durationMs", r.durationMs)
                     put("fillerRemovedCount", r.fillerRemovedCount)
+                    put("flagged", r.flagged)
                     if (!r.audioFileName.isNullOrBlank()) {
                         put("audioFileName", r.audioFileName)
                     }

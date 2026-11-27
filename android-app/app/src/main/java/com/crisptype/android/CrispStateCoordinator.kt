@@ -14,12 +14,15 @@ data class OverlayVisibilityState(
     val activePackage: String = "",
     val isPasswordField: Boolean = false,
     val isRestrictedBankingApp: Boolean = false,
+    val isIgnoredPackage: Boolean = false,
 ) {
+    /** Only show the floating dictation trigger when the soft keyboard is actually open. */
     val shouldShowBubble: Boolean
         get() = overlayEnabled &&
+            keyboardVisible &&
             !isRestrictedBankingApp &&
-            !isPasswordField &&
-            (inputFocused || keyboardVisible)
+            !isIgnoredPackage &&
+            !isPasswordField
 }
 
 object CrispStateCoordinator {
@@ -50,6 +53,7 @@ object CrispStateCoordinator {
                     inputFocused = false,
                     keyboardVisible = false,
                     isRestrictedBankingApp = false,
+                    isIgnoredPackage = false,
                     isPasswordField = false,
                 )
             } else {
@@ -67,12 +71,15 @@ object CrispStateCoordinator {
     ) {
         _visibility.update { cur ->
             val pkg = activePackage ?: cur.activePackage
+            val ignored = BankingAppDetector.isIgnoredOverlayPackage(pkg)
+            val restricted = isRestrictedBankingApp ?: BankingAppDetector.isRestrictedPackage(pkg)
             cur.copy(
                 inputFocused = inputFocused ?: cur.inputFocused,
                 keyboardVisible = keyboardVisible ?: cur.keyboardVisible,
                 activePackage = pkg,
                 isPasswordField = isPasswordField ?: cur.isPasswordField,
-                isRestrictedBankingApp = isRestrictedBankingApp ?: BankingAppDetector.isRestrictedPackage(pkg),
+                isRestrictedBankingApp = restricted,
+                isIgnoredPackage = ignored,
             )
         }
     }

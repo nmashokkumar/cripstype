@@ -102,21 +102,25 @@ class DictationProtocolTest {
     }
 
     @Test
-    fun stateCoordinator_hidesBubbleForBankingAndPassword() {
+    fun stateCoordinator_hidesBubbleUnlessKeyboardOpenAndAppAllowed() {
         CrispStateCoordinator.setOverlayEnabled(true)
         CrispStateCoordinator.updateFocusState(
             inputFocused = true,
-            keyboardVisible = true,
+            keyboardVisible = false,
             activePackage = "com.whatsapp",
             isPasswordField = false,
             isRestrictedBankingApp = false,
         )
+        // Even in WhatsApp, bubble MUST stay hidden until the soft keyboard is actually open
+        assertFalse(CrispStateCoordinator.visibility.value.shouldShowBubble)
+
+        CrispStateCoordinator.updateFocusState(keyboardVisible = true)
         assertTrue(CrispStateCoordinator.visibility.value.shouldShowBubble)
 
-        CrispStateCoordinator.updateFocusState(
-            activePackage = "com.enstage.wibmo.hdfc",
-            isRestrictedBankingApp = true,
-        )
+        CrispStateCoordinator.updateFocusState(activePackage = "com.motorola.launcher3")
+        assertFalse(CrispStateCoordinator.visibility.value.shouldShowBubble)
+
+        CrispStateCoordinator.updateFocusState(activePackage = "com.enstage.wibmo.hdfc")
         assertFalse(CrispStateCoordinator.visibility.value.shouldShowBubble)
 
         CrispStateCoordinator.updateFocusState(
