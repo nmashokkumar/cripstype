@@ -1,0 +1,60 @@
+# CrispType — Project Specification & Progress Ledger
+
+> Keep this file updated after every major feature so any new session immediately knows the exact system architecture, saved versions, verified checks, and pending work.
+
+---
+
+## 1. Architecture Overview
+
+| Component | Stack | Location | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Remote Inference Server** | Python FastAPI + Uvicorn + `sherpa-onnx` (`Parakeet-Unified-0.6B-int8` + `Silero VAD`) + native C++ `llama-server` (`Qwen2.5-3B-Instruct-Q4_K_M`) | Remote host (`ssh -p 2222 ibssh_gp3qradp26ttfzooc5bx7j53jm@ssh.instabox.sh`) `/data/workspace/server/` (`main.py`, `refiner.py`) | Real-time WebSocket 16kHz PCM streaming ASR (`ws/wss://.../api/v1/meetings/transcribe`), batch retranscribe (`POST /api/v1/transcribe`), and Layer 2 LLM cleanup. |
+| **Linux Desktop App** | React 19 + TypeScript + Zustand + IndexedDB (`idb`) + Tauri v2 (Rust + pure GTK3 overlay/daemon) | `src/`, `src-tauri/` | System-wide shortcut daemon (`CrispType_1.0.0_amd64.deb`), Wayland AT-SPI active app detection, local 15-entry FIFO WAV history, 200-sample `dataset_samples.jsonl` logger. |
+| **Android App** | Pure Kotlin + Jetpack Compose (`minSdk = 34`, `compileSdk/targetSdk = 36`, Android 14/15/16/17+) + `OkHttp` | `android-app/` | System-wide floating dictation pill (`app-release.apk`, 2.2 MB R8-shrunk & signed), Accessibility + InputMethod direct `commitText`, banking/UPI & password guard, 15-entry FIFO WAV history + retranscribe. |
+
+**Active Public Server Endpoint:** `https://8000-agq75oq6i7eazd5pahfhehvvj4.instabox.tech`
+
+---
+
+## 2. Completed Work & Saved Git Versions (`main`)
+
+| Commit | Scope | Summary of Implemented Changes |
+| :--- | :--- | :--- |
+| `5413e39` | Desktop | Pure-GTK3 daemon/overlay, GNOME shortcut conflict guard, improved Layer 2 prompt |
+| `86669c0` | Desktop (pushed to `origin/main`) | Native history WAV audio + `rawText` persistence (`pending_history.jsonl`, `pending_audio/` -> IndexedDB `audioBase64`), window-focus refresh (`App.tsx`), 15-entry FIFO pruning (`db.ts`), removed overlay overlap during `retranscribeHistory`, Wayland AT-SPI2 app+title detection (`lib.rs`, `native_dictation.rs`, `appClassifier.ts`), synced `stylesByContext`, and local 200-sample `dataset_samples.jsonl` logging. |
+| `8bc68a9` | Android Feature 1 | Created `android-app/` Gradle 9.1.0 + Kotlin/Compose skeleton tuned for 8 GB RAM (`-Xmx1536m`, `workers.max=2`), `DictationProtocol`, `AudioRecord` 16kHz PCM `OkHttp` WebSocket engine, and Setup screen. |
+| `d823b4e` | Android Feature 2 | Targeted Android 14+ (`minSdk = 34`, `targetSdk = 36`), R8 shrinking, signed release keystore (`app/crisptype-release.jks`, gitignored), `BankingAppDetector` + password check, extended `SettingsStore` & `DictationProtocol` (WAV encoder, RMS waveform bars, Dictionary/Style support). |
+| `6150e47` | Android Feature 3 | System-wide `CrispAccessibilityService` (`isAccessibilityTool="true"`, `TYPE_WINDOWS_CHANGED` only, `FLAG_INPUT_METHOD_EDITOR`, `canPerformGestures="false"`, no `QUERY_ALL_PACKAGES`), `InputMethod.onStartInput` + `commitText(text, 1, null)` with `ACTION_PASTE`/`ACTION_SET_TEXT` fallback, pre-attached `CrispOverlayService` `ComposeView` toggled via `StateFlow` (`CrispStateCoordinator`), draggable pill with live 8-bar waveform, auto-hiding in PayZapp/GPay/PhonePe/Paytm/banking & password fields. |
+| `74a2d87` | Android Feature 4 | `HistoryStore` (15-entry FIFO + local `.wav` files in `filesDir/history_audio/`), `MediaPlayer` WAV playback, `View raw` speech toggle, `POST /api/v1/transcribe` Re-transcribe using active Style & Dictionary, plus **History**, **Dictionary**, **Style**, and **Setup** tabs in `MainActivity.kt`. |
+
+### Remote Server Changes (Not in Local Git Repo)
+- `/data/workspace/server/refiner.py`:
+  - Tightened `DEFAULT_CLEANUP_PROMPT` (concise rules + zero sentence omission), enabled `cache_prompt: True`, `25.0s` `httpx.AsyncClient` timeout, `FILLER_REGEX` + stutter deduplication (`clean_post_llm_text`).
+  - Added **Word-Retention Guard (`word_retention_guard`)**, **Fuzzy/Phonetic Dictionary Matching (`find_relevant_dictionary_terms`)** in user prompt (keeping static cached system prompt), and **Spoken Formatting (`apply_spoken_formatting`)** for emails and CLI flags.
+- `/data/workspace/server/main.py`:
+  - Added `import asyncio`, per-clause streaming background cleanup (`asyncio.to_thread` + `asyncio.create_task`), and cross-clause `previous_context` (`_recent_context`).
+
+---
+
+## 3. Latest Verified Build & Test Outputs
+
+- **Desktop (`cripstype/`):**
+  - `npm test`: **43/43 passed** (7 suites)
+  - `cargo test`: **10/10 passed** (`crisptype_lib`)
+  - Built package: `src-tauri/target/release/bundle/deb/CrispType_1.0.0_amd64.deb` (**6.7 MB**)
+- **Android (`android-app/`):**
+  - `./gradlew testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL**
+  - `DictationProtocolTest`: **8/8 passed** (0 failures, 0 skipped)
+  - `apksigner verify`: **verified** (`CN=CrispType` release cert)
+  - Signed Release APK: `android-app/app/build/outputs/apk/release/app-release.apk` (**2.2 MB**)
+
+---
+
+## 4. Next / Pending Items
+
+1. **Physical Phone Testing (Android):**
+   - Install `app-release.apk` via `adb install -r ...` (or `adb install -i com.android.vending -r ...` if testing banking/PayZapp installer checks), grant Mic + Overlay + Accessibility permissions, verify overlay speed & banking app behavior (`PayZapp`, `GPay`, `PhonePe`, `Paytm`).
+2. **Optional Phase 2 (Desktop Sync):**
+   - Sync custom `dictionary` into `~/.config/com.crisptype.app/settings.json` so background GTK shortcut dictations send `dictionary` in `native_dictation.rs` `build_start_handshake()` as well.
+3. **Optional GitHub Push:**
+   - Push `android-app/` + `SPEC.md` commits (`8bc68a9`..`HEAD`) to `origin/main` when requested.
