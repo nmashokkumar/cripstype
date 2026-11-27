@@ -1,0 +1,169 @@
+package com.crisptype.android
+
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString.Companion.toByteString
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+sealed interface DictationUiState {
+    data object Idle : DictationUiState
+    data object Listening : DictationUiState
+    data object Transcribing : DictationUiState
+    data class Done(val result: TranscriptResult) : DictationUiState
+    data class Error(val message: String) : DictationUiState
+}
+
+class DictationEngine(
+    private val settings: SettingsStore,
+    private val scope: CoroutineScope,
+) {
+    private val client = OkHttpClient.Builder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val _state = MutableStateFlow<DictationUiState>(DictationUiState.Idle)
+    val state: StateFlow<DictationUiState> = _state.asStateFlow()
+
+    private val recording = AtomicBoolean(false)
+    private var captureJob: Job? = null
+    private var activeSocket: WebSocket? = null
+    private var packetsSent = 0
+    private var bytesSent = 0
+    private var finalDeferred: CompletableDeferred<TranscriptResult>? = null
+
+    @SuppressLint("MissingPermission")
+    fun start(appPackage: String = "") {
+        if (!recording.compareAndSet(false, true)) return
+        _state.value = DictationUiState.Listening
+        packetsSent = 0
+        bytesSent = 0
+
+        val appInfo = DictationProtocol.classifyPackage(appPackage)
+        val wsUrl = runCatching { DictationProtocol.deriveWsUrl(settings.serverUrl) }
+            .getOrElse {
+                recording.set(false)
+                _state.value = DictationUiState.Error(it.message ?: "Invalid server URL")
+                return
+            }
+
+        val deferred = CompletableDeferred<TranscriptResult>()
+        finalDeferred = deferred
+
+        val request = Request.Builder().url(wsUrl).build()
+        val socket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val handshake = DictationProtocol.buildStartHandshake(
+                    apiKey = settings.apiKey,
+                    appName = appInfo.appName,
+                    appCategory = appInfo.category,
+                    preset = appInfo.defaultStyle,
+                )
+                webSocket.send(handshake)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val parsed = DictationProtocol.parseServerMessage(text)
+                parsed.onSuccess { res ->
+                    if (res != null) {
+                        deferred.complete(res)
+                        webSocket.close(1000, "done")
+                    }
+                }.onFailure { err ->
+                    deferred.completeExceptionally(err)
+                    webSocket.close(1011, "error")
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                deferred.completeExceptionally(t)
+                if (recording.get()) {
+                    recording.set(false)
+                    _state.value = DictationUiState.Error(t.message ?: "WebSocket connection failed")
+                }
+            }
+        })
+        activeSocket = socket
+
+        captureJob = scope.launch(Dispatchers.IO) {
+            val minBuf = AudioRecord.getMinBufferSize(
+                DictationProtocol.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(DictationProtocol.PACKET_BYTES * 4)
+
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                DictationProtocol.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf,
+            )
+
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recording.set(false)
+                _state.value = DictationUiState.Error("Microphone initialization failed")
+                recorder.release()
+                return@launch
+            }
+
+            val buffer = ByteArray(DictationProtocol.PACKET_BYTES)
+            recorder.startRecording()
+            try {
+                while (recording.get()) {
+                    val read = recorder.read(buffer, 0, buffer.size)
+                    if (read > 0) {
+                        val ok = socket.send(buffer.toByteString(0, read))
+                        if (!ok) break
+                        packetsSent++
+                        bytesSent += read
+                    }
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                recorder.release()
+            }
+        }
+    }
+
+    fun stop() {
+        if (!recording.compareAndSet(true, false)) return
+        _state.value = DictationUiState.Transcribing
+
+        scope.launch(Dispatchers.IO) {
+            captureJob?.join()
+            activeSocket?.send(DictationProtocol.buildStopFrame(packetsSent, bytesSent))
+
+            val result = withTimeoutOrNull(30_000L) {
+                runCatching { finalDeferred?.await() }.getOrElse { err ->
+                    _state.value = DictationUiState.Error(err.message ?: "Transcription failed")
+                    null
+                }
+            }
+
+            if (result != null) {
+                _state.value = DictationUiState.Done(result)
+            } else if (_state.value is DictationUiState.Transcribing) {
+                _state.value = DictationUiState.Error("Transcription timed out")
+            }
+            activeSocket = null
+        }
+    }
+}

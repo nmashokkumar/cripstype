@@ -1,0 +1,1 @@
+# CrispType Android ProGuard rules
