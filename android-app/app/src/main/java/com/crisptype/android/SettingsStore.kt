@@ -1,6 +1,15 @@
 package com.crisptype.android
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class DictionaryItem(
+    val id: String,
+    val type: String, // "word" | "replacement"
+    val trigger: String,
+    val replacement: String = "",
+)
 
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("crisptype_prefs", Context.MODE_PRIVATE)
@@ -13,9 +22,70 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_API_KEY, "") ?: ""
         set(value) = prefs.edit().putString(KEY_API_KEY, value.trim()).apply()
 
+    var overlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_OVERLAY_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, value).apply()
+
+    fun getStyleForCategory(category: String): String {
+        val key = "style_$category"
+        val default = when (category) {
+            "email" -> "formal"
+            "work" -> "casual"
+            "personal" -> "very_casual"
+            else -> "standard"
+        }
+        return prefs.getString(key, default) ?: default
+    }
+
+    fun setStyleForCategory(category: String, preset: String) {
+        prefs.edit().putString("style_$category", preset).apply()
+    }
+
+    fun getDictionary(): List<DictionaryItem> {
+        val raw = prefs.getString(KEY_DICTIONARY, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val trigger = obj.optString("trigger", "").trim()
+                    if (trigger.isNotEmpty()) {
+                        add(
+                            DictionaryItem(
+                                id = obj.optString("id", "d-$i"),
+                                type = obj.optString("type", "word"),
+                                trigger = trigger,
+                                replacement = obj.optString("replacement", ""),
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveDictionary(items: List<DictionaryItem>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("type", item.type)
+                    put("trigger", item.trigger)
+                    if (item.replacement.isNotBlank()) {
+                        put("replacement", item.replacement)
+                    }
+                }
+            )
+        }
+        prefs.edit().putString(KEY_DICTIONARY, arr.toString()).apply()
+    }
+
     companion object {
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_API_KEY = "api_key"
+        private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        private const val KEY_DICTIONARY = "custom_dictionary"
         const val DEFAULT_SERVER_URL = "https://8000-agq75oq6i7eazd5pahfhehvvj4.instabox.tech"
     }
 }

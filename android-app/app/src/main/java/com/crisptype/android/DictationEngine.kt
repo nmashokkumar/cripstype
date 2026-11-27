@@ -70,11 +70,13 @@ class DictationEngine(
         val request = Request.Builder().url(wsUrl).build()
         val socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                val stylePreset = settings.getStyleForCategory(appInfo.category)
                 val handshake = DictationProtocol.buildStartHandshake(
                     apiKey = settings.apiKey,
                     appName = appInfo.appName,
                     appCategory = appInfo.category,
-                    preset = appInfo.defaultStyle,
+                    preset = stylePreset,
+                    dictionary = settings.getDictionary(),
                 )
                 webSocket.send(handshake)
             }
