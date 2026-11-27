@@ -13,10 +13,12 @@ import android.graphics.PixelFormat
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,11 +45,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,7 +78,7 @@ import kotlin.math.roundToInt
 
 /**
  * Persistent foreground host that pre-attaches a single ComposeView overlay once via WindowManager
- * and toggles visibility reactively when the soft keyboard is visible in non-banking/non-password apps.
+ * with explicit shadow padding so shadows and rounded pill edges render cleanly at full clarity.
  */
 class CrispOverlayService : LifecycleService() {
 
@@ -156,8 +161,8 @@ class CrispOverlayService : LifecycleService() {
         if (overlayView != null || !Settings.canDrawOverlays(this)) return
 
         val metrics = resources.displayMetrics
-        val defaultX = metrics.widthPixels - (metrics.density * 72).roundToInt()
-        val defaultY = (metrics.heightPixels * 0.44f).roundToInt()
+        val defaultX = metrics.widthPixels - (metrics.density * 74).roundToInt()
+        val defaultY = (metrics.heightPixels * 0.42f).roundToInt()
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -305,38 +310,58 @@ private fun CrispFloatingControl(
     onStopAndSend: () -> Unit,
     onDrag: (Float, Float) -> Unit,
 ) {
-    val dragModifier = Modifier.pointerInput(Unit) {
-        detectDragGestures { change, dragAmount ->
-            change.consume()
-            onDrag(dragAmount.x, dragAmount.y)
+    val hostView = LocalView.current
+    val surfaceWarm = Color(0xFFF6F1EE)
+    val borderWarm = Color(0xFFE3DBD6)
+    val glyphInk = Color(0xFF2B2725)
+    val accentPlum = Color(0xFF8C5BA8)
+
+    val dragModifier = Modifier
+        .padding(10.dp) // Margin inside WRAP_CONTENT window so soft elevation shadows never clip
+        .pointerInput(Unit) {
+            detectDragGestures { change, dragAmount ->
+                change.consume()
+                onDrag(dragAmount.x, dragAmount.y)
+            }
         }
-    }
 
     when (uiState) {
         is DictationUiState.Idle -> {
-            // Compact rounded-square CrispType icon trigger (no app name text on the trigger)
+            // Crisp vector-drawn waveform trigger matching the clean 36-44dp rounded tile
             Box(
                 modifier = dragModifier
-                    .shadow(6.dp, RoundedCornerShape(14.dp))
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xF5191917))
-                    .border(1.2.dp, Color(0x66FFFFFF), RoundedCornerShape(14.dp))
-                    .clickable { onStart() },
+                    .shadow(4.dp, RoundedCornerShape(13.dp), clip = false)
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(surfaceWarm)
+                    .border(1.dp, borderWarm, RoundedCornerShape(13.dp))
+                    .clickable {
+                        hostView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onStart()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.crisptype_icon),
-                    contentDescription = "CrispType Dictate",
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                )
+                Canvas(modifier = Modifier.size(18.dp)) {
+                    val heights = floatArrayOf(0.45f, 0.90f, 0.65f, 0.95f)
+                    val barW = size.width / 7f
+                    val gap = barW
+                    val radius = CornerRadius(barW / 2f, barW / 2f)
+                    heights.forEachIndexed { idx, frac ->
+                        val h = size.height * frac
+                        val x = idx * (barW + gap)
+                        val y = (size.height - h) / 2f
+                        drawRoundRect(
+                            color = glyphInk,
+                            topLeft = Offset(x, y),
+                            size = Size(barW, h),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
             }
         }
 
         is DictationUiState.Listening -> {
-            // Active recording bar: [X Cancel] [live waveform pill] [✓ Send]
             Row(
                 modifier = dragModifier,
                 verticalAlignment = Alignment.CenterVertically,
@@ -344,59 +369,71 @@ private fun CrispFloatingControl(
             ) {
                 Box(
                     modifier = Modifier
-                        .shadow(5.dp, CircleShape)
+                        .shadow(4.dp, CircleShape, clip = false)
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(Color(0xF2FAFAF8))
-                        .border(1.dp, Color(0xFFE8E6E0), CircleShape)
-                        .clickable { onCancel() },
+                        .background(surfaceWarm)
+                        .border(1.dp, borderWarm, CircleShape)
+                        .clickable {
+                            hostView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onCancel()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Cancel",
-                        tint = Color(0xFF1C1C1C),
-                        modifier = Modifier.size(18.dp),
+                        tint = glyphInk,
+                        modifier = Modifier.size(17.dp),
                     )
                 }
 
                 Row(
                     modifier = Modifier
-                        .shadow(6.dp, RoundedCornerShape(999.dp))
+                        .shadow(4.dp, RoundedCornerShape(999.dp), clip = false)
+                        .width(108.dp)
                         .height(40.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xF5191917))
-                        .border(1.2.dp, Color(0xCCFFFFFF), RoundedCornerShape(999.dp))
+                        .background(surfaceWarm)
+                        .border(1.dp, borderWarm, RoundedCornerShape(999.dp))
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    bars.forEach { level ->
-                        val h by animateFloatAsState(targetValue = 5f + level * 18f, label = "bar")
+                    bars.forEachIndexed { idx, level ->
+                        val targetDp = (3.5f + level * 14f).dp
+                        val h by animateDpAsState(
+                            targetValue = targetDp,
+                            animationSpec = tween(durationMillis = 70),
+                            label = "w$idx",
+                        )
                         Box(
                             modifier = Modifier
-                                .width(3.dp)
-                                .height(h.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color.White),
+                                .width(2.5.dp)
+                                .height(h)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(glyphInk),
                         )
                     }
                 }
 
                 Box(
                     modifier = Modifier
-                        .shadow(5.dp, CircleShape)
+                        .shadow(4.dp, CircleShape, clip = false)
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF7C4DDB))
-                        .clickable { onStopAndSend() },
+                        .background(accentPlum)
+                        .clickable {
+                            hostView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                            onStopAndSend()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "Finish and insert",
                         tint = Color.White,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -405,22 +442,23 @@ private fun CrispFloatingControl(
         is DictationUiState.Transcribing -> {
             Row(
                 modifier = dragModifier
-                    .shadow(6.dp, RoundedCornerShape(999.dp))
+                    .shadow(4.dp, RoundedCornerShape(999.dp), clip = false)
+                    .height(40.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xF5191917))
-                    .border(1.2.dp, Color(0xFF9B74F2), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .background(surfaceWarm)
+                    .border(1.dp, accentPlum.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(15.dp),
                     strokeWidth = 2.dp,
-                    color = Color(0xFF9B74F2),
+                    color = accentPlum,
                 )
                 Text(
                     text = "Polishing…",
-                    color = Color(0xFFF2F1EC),
+                    color = glyphInk,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -430,11 +468,12 @@ private fun CrispFloatingControl(
         is DictationUiState.Done -> {
             Row(
                 modifier = dragModifier
-                    .shadow(6.dp, RoundedCornerShape(999.dp))
+                    .shadow(4.dp, RoundedCornerShape(999.dp), clip = false)
+                    .height(40.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xFF132A1B))
-                    .border(1.2.dp, Color(0xFF34D399), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .background(Color(0xFF153222))
+                    .border(1.dp, Color(0xFF34D399), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -456,12 +495,13 @@ private fun CrispFloatingControl(
         is DictationUiState.Error -> {
             Row(
                 modifier = dragModifier
-                    .shadow(6.dp, RoundedCornerShape(999.dp))
+                    .shadow(4.dp, RoundedCornerShape(999.dp), clip = false)
+                    .height(40.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(Color(0xFF3B1214))
-                    .border(1.2.dp, Color(0xFFF87171), RoundedCornerShape(999.dp))
+                    .border(1.dp, Color(0xFFF87171), RoundedCornerShape(999.dp))
                     .clickable { onStart() }
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(

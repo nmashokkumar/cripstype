@@ -50,7 +50,22 @@ class SettingsStore(context: Context) {
     }
 
     fun getDictionary(): List<DictionaryItem> {
-        val raw = prefs.getString(KEY_DICTIONARY, null) ?: return emptyList()
+        val raw = prefs.getString(KEY_DICTIONARY, null)
+        if (raw == null) {
+            if (!prefs.getBoolean(KEY_DICT_SEEDED, false)) {
+                val defaults = listOf(
+                    DictionaryItem("seed-1", "word", "CrispType"),
+                    DictionaryItem("seed-2", "word", "Wispr Flow"),
+                    DictionaryItem("seed-3", "word", "Motorola Edge 50 Fusion"),
+                    DictionaryItem("seed-4", "word", "Antigravity"),
+                    DictionaryItem("seed-5", "word", "Google AI Studio"),
+                )
+                saveDictionary(defaults)
+                prefs.edit().putBoolean(KEY_DICT_SEEDED, true).apply()
+                return defaults
+            }
+            return emptyList()
+        }
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -96,6 +111,7 @@ class SettingsStore(context: Context) {
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_TIPS_DISMISSED = "tips_dismissed"
         private const val KEY_DICTIONARY = "custom_dictionary"
+        private const val KEY_DICT_SEEDED = "dict_seeded_v1"
         const val DEFAULT_SERVER_URL = "https://8000-agq75oq6i7eazd5pahfhehvvj4.instabox.tech"
     }
 }

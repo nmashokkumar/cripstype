@@ -19,9 +19,11 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -52,13 +54,17 @@ class DictationEngine(
     private val _state = MutableStateFlow<DictationUiState>(DictationUiState.Idle)
     val state: StateFlow<DictationUiState> = _state.asStateFlow()
 
-    private val _waveformBars = MutableStateFlow(List(8) { 0.18f })
+    private val _waveformBars = MutableStateFlow(List(11) { 0.18f })
     val waveformBars: StateFlow<List<Float>> = _waveformBars.asStateFlow()
 
     private val recording = AtomicBoolean(false)
     private var captureJob: Job? = null
     @Volatile private var activeRecorder: AudioRecord? = null
     @Volatile private var activeSocket: WebSocket? = null
+    @Volatile private var wsHandshakeSent = false
+    private val preOpenQueue = ConcurrentLinkedQueue<ByteString>()
+    private val wsLock = Any()
+
     private var packetsSent = 0
     private var bytesSent = 0
     private var finalDeferred: CompletableDeferred<TranscriptResult>? = null
@@ -70,9 +76,11 @@ class DictationEngine(
     fun start(appPackage: String = "") {
         if (!recording.compareAndSet(false, true)) return
         _state.value = DictationUiState.Listening
-        _waveformBars.value = List(8) { 0.22f }
+        _waveformBars.value = List(11) { 0.22f }
         packetsSent = 0
         bytesSent = 0
+        wsHandshakeSent = false
+        preOpenQueue.clear()
         synchronized(pcmStream) { pcmStream.reset() }
 
         val appInfo = DictationProtocol.classifyPackage(appPackage)
@@ -103,7 +111,17 @@ class DictationEngine(
                     dictionary = settings.getDictionary(),
                 )
                 DiagnosticsLog.record("WS START", "app=${appInfo.appName}, style=$lastStyleUsed")
-                webSocket.send(handshake)
+                synchronized(wsLock) {
+                    webSocket.send(handshake)
+                    wsHandshakeSent = true
+                    while (true) {
+                        val queued = preOpenQueue.poll() ?: break
+                        if (webSocket.send(queued)) {
+                            packetsSent++
+                            bytesSent += queued.size
+                        }
+                    }
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -137,7 +155,7 @@ class DictationEngine(
                 if (recording.get()) {
                     recording.set(false)
                     runCatching { activeRecorder?.stop() }
-                    _waveformBars.value = List(8) { 0.18f }
+                    _waveformBars.value = List(11) { 0.18f }
                     _state.value = DictationUiState.Error(msg)
                 }
             }
@@ -151,8 +169,10 @@ class DictationEngine(
                 AudioFormat.ENCODING_PCM_16BIT,
             ).coerceAtLeast(DictationProtocol.PACKET_BYTES * 4)
 
+            // Use AudioSource.MIC (1) instead of VOICE_RECOGNITION (6) so Snapdragon/Motorola DSP
+            // doesn't mute/attenuate the first 400-800ms of speech when starting cleanly.
             val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
                 DictationProtocol.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -181,28 +201,41 @@ class DictationEngine(
                                 pcmStream.write(buffer, 0, read)
                             }
                         }
-                        val ok = socket.send(buffer.toByteString(0, read))
-                        if (!ok) {
+                        val payload = buffer.toByteString(0, read)
+                        val sentOrQueued = synchronized(wsLock) {
+                            if (wsHandshakeSent) {
+                                val ok = socket.send(payload)
+                                if (ok) {
+                                    packetsSent++
+                                    bytesSent += read
+                                }
+                                ok
+                            } else {
+                                if (preOpenQueue.size < 250) {
+                                    preOpenQueue.add(payload)
+                                }
+                                true
+                            }
+                        }
+                        if (!sentOrQueued) {
                             DiagnosticsLog.record("ERROR", "PCM packet send failed", isError = true)
                             break
                         }
-                        packetsSent++
-                        bytesSent += read
                         if (packetsSent == 1 || packetsSent % 32 == 0) {
                             DiagnosticsLog.record("PCM 32ms", "Sent $packetsSent packets ($bytesSent B)")
                         }
 
                         val now = System.currentTimeMillis()
-                        if (now - lastBarsAt >= 60L) {
+                        if (now - lastBarsAt >= 55L) {
                             lastBarsAt = now
-                            _waveformBars.value = DictationProtocol.computeRmsBars(buffer, read)
+                            _waveformBars.value = DictationProtocol.computeRmsBars(buffer, read, barCount = 11)
                         }
                     } else if (read < 0) {
                         break
                     }
                 }
             } finally {
-                _waveformBars.value = List(8) { 0.18f }
+                _waveformBars.value = List(11) { 0.18f }
                 activeRecorder = null
                 runCatching { recorder.stop() }
                 recorder.release()
@@ -214,12 +247,13 @@ class DictationEngine(
         val wasRecording = recording.getAndSet(false)
         if (!wasRecording && _state.value == DictationUiState.Idle) return
         DiagnosticsLog.record("WS STOP", "Session cancelled by user")
+        preOpenQueue.clear()
         runCatching { activeRecorder?.stop() }
         runCatching { activeSocket?.close(1000, "cancelled") }
         activeSocket = null
         finalDeferred?.cancel()
         finalDeferred = null
-        _waveformBars.value = List(8) { 0.18f }
+        _waveformBars.value = List(11) { 0.18f }
         _state.value = DictationUiState.Idle
     }
 
@@ -230,6 +264,15 @@ class DictationEngine(
 
         scope.launch(Dispatchers.IO) {
             withTimeoutOrNull(1200L) { captureJob?.join() }
+            synchronized(wsLock) {
+                while (true) {
+                    val queued = preOpenQueue.poll() ?: break
+                    if (activeSocket?.send(queued) == true) {
+                        packetsSent++
+                        bytesSent += queued.size
+                    }
+                }
+            }
             DiagnosticsLog.record("WS STOP", "packets=$packetsSent, bytes=$bytesSent")
             activeSocket?.send(DictationProtocol.buildStopFrame(packetsSent, bytesSent))
 

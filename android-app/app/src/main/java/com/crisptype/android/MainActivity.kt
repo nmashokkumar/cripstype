@@ -13,7 +13,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,11 +28,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -123,6 +130,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var engine: DictationEngine
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         settings = SettingsStore(applicationContext)
         historyStore = HistoryStore.get(applicationContext)
@@ -133,6 +141,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             var isDark by remember { mutableStateOf(settings.darkTheme) }
             val palette = if (isDark) DarkCrispPalette else LightCrispPalette
+
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightNavigationBars = !isDark
+            }
 
             MaterialTheme(
                 colorScheme = if (isDark) {
@@ -230,7 +244,10 @@ private fun CrispTypeShell(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = palette.appBg,
-                modifier = Modifier.width(260.dp),
+                modifier = Modifier
+                    .width(260.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
             ) {
                 Column(
                     modifier = Modifier
@@ -301,11 +318,13 @@ private fun CrispTypeShell(
     ) {
         Scaffold(
             containerColor = palette.appBg,
+            contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
