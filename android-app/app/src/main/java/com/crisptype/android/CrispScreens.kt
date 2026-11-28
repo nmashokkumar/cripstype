@@ -795,7 +795,7 @@ fun DictionaryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Custom Dictionary", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Teach CrispType exact spellings, names, and shortcuts sent automatically to Layer 2.",
+                        "60 built-in rules run automatically on the server. Add your own custom words or replacements below.",
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 13.sp,
                     )

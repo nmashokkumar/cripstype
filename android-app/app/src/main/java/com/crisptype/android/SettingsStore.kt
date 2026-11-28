@@ -66,23 +66,8 @@ class SettingsStore(context: Context) {
     }
 
     fun getDictionary(): List<DictionaryItem> {
-        val raw = prefs.getString(KEY_DICTIONARY, null)
-        if (raw == null) {
-            if (!prefs.getBoolean(KEY_DICT_SEEDED, false)) {
-                val defaults = listOf(
-                    DictionaryItem("seed-1", "word", "CrispType"),
-                    DictionaryItem("seed-2", "word", "Wispr Flow"),
-                    DictionaryItem("seed-3", "word", "Motorola Edge 50 Fusion"),
-                    DictionaryItem("seed-4", "word", "Antigravity"),
-                    DictionaryItem("seed-5", "word", "Google AI Studio"),
-                )
-                saveDictionary(defaults)
-                prefs.edit().putBoolean(KEY_DICT_SEEDED, true).apply()
-                return defaults
-            }
-            return emptyList()
-        }
-        return runCatching {
+        val raw = prefs.getString(KEY_DICTIONARY, null) ?: return emptyList()
+        val parsed = runCatching {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
@@ -101,6 +86,17 @@ class SettingsStore(context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+
+        // One-time cleanup: remove legacy hardcoded seed-1..seed-5 entries so UI only shows user-added entries.
+        if (!prefs.getBoolean(KEY_DICT_SERVER_CLEANUP_V2, false)) {
+            val userOnly = parsed.filterNot { it.id.startsWith("seed-") }
+            if (userOnly.size != parsed.size) {
+                saveDictionary(userOnly)
+            }
+            prefs.edit().putBoolean(KEY_DICT_SERVER_CLEANUP_V2, true).apply()
+            return userOnly
+        }
+        return parsed
     }
 
     fun saveDictionary(items: List<DictionaryItem>) {
@@ -130,7 +126,7 @@ class SettingsStore(context: Context) {
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
         private const val KEY_DICTIONARY = "custom_dictionary"
-        private const val KEY_DICT_SEEDED = "dict_seeded_v1"
+        private const val KEY_DICT_SERVER_CLEANUP_V2 = "dict_server_cleanup_v2"
         const val UNSET_COORD = Int.MIN_VALUE
         const val PASTE_MODE_DIRECT = "direct"
         const val PASTE_MODE_CLIPBOARD = "clipboard"
