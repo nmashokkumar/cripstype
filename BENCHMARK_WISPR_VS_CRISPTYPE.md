@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Raw Comparison
+## Benchmark Sample 1: "Skill Creation & Vaibhav LinkedIn Post"
 
 ### Wispr Flow Output:
 ```text
@@ -29,56 +29,78 @@ Of CSNT, and you should be able to write exactly me using the info in the above 
 
 ---
 
-## 2. Key Differences & Gap Breakdown
+## Benchmark Sample 2: "Skill Hunter, Humanize & Blood Work"
 
-### Gap 1: Paragraph Breaks & Line Spacing (Readability)
-- **Wispr Flow:** Breaks long continuous dictation into **5 distinct thematic paragraphs** (separated by `\n\n`), making the speech read like an article/LinkedIn post.
-- **CrispType:** Emitted **one giant unbroken wall of text**.
-- **Root Cause:**
-  - CrispType streams clause-by-clause or delivers single joined segments without instructing the Layer 2 LLM to place structured paragraph breaks on topic shifts or narrative transitions during long sessions.
-  - Fix: Enable paragraph segmentation rules in `refiner.py` when total output exceeds ~60 words.
+### Wispr Flow Output:
+```text
+I search for any skill I want and I can teach that to AI. For example I can just search for "humanize." I want a skill which can convert text into a human style and you can see this. There are a bunch of skills like that: MD review, unslaw, humanize. There are literally 10 different skills on this platform which can humanize your text.
 
-### Gap 2: Indian English / Name & Tech Acoustic Recognition (Layer 1 ASR & Vocabulary)
-| Spoken Audio | Wispr Flow Result | CrispType Result | Analysis / Why it failed |
-| :--- | :--- | :--- | :--- |
-| **"Vaibhav"** (Indian speaker name) | `"write like Vaibhav"` | `"right WebHub"` | Parakeet ASR heard phonetic Indian name "Vaibhav" and decoded "WebHub" because Indian name phonotactics aren't in the base vocabulary. Wispr Flow either has Indian name biasing or context awareness. |
-| **"Claude"** (Anthropic AI) | `Claude` | `cloud` / `Claw` | Tech vocabulary gap. "Claude" acoustic matches "cloud" or "claw" without custom dictionary or tech model biasing. |
-| **"AI"** | `AI` | `AR` (in one spot: *"written by AR"*) | Acoustic misclassification ("AI" vs "AR") in noisy speech. |
-| **"Superintelligence"** | `Superintelligence` (single word) | `Super intelligence` (split) | Compound tech noun segmentation. |
-| **"write like me"** | `write like me` | `write me` | Word dropout / clipped "like" preposition in fast speech. |
+You can see that for the same thing there are skills for coding, automation, writing, general purpose, and marketing. DevOps: there are skills for everything. It has 5,000 skills. That's why I paid a good ₹10,000 to get access to this platform, right?
 
-### Gap 3: Stutter & Self-Correction Deduplication
-- **Spoken audio:** Speaker repeated himself: *"Okay, this was a prompt, right? I give exactly the same prompt. Okay, this was a prompt, right? I give exactly the same prompt."*
-- **Wispr Flow:** Deduplicated the false start / repetition cleanly down to:
-  > *"The topic was, 'Okay this was the prompt, right?' I give exactly the same prompt, okay? I give exactly the same prompt right now..."*
-- **CrispType:** Output the full duplicate loop verbatim:
-  > *"Okay, this was a prompt, right? I give exactly the same prompt. Okay, this was a prompt, right? I give exactly the same prompt."*
-- **Another instance:**
-  - CrispType: *"I’m gonna put both the I'm going to put both of them next to each other."* (False start "I'm gonna put both the" wasn't stripped).
-  - Wispr Flow: *"I'm going to put both of them next to each other."* (Completely cleaned!).
-- **Root Cause:**
-  - The Layer 2 LLM prompt needs more aggressive multi-clause and intra-clause repetition/false-start pruning.
+Once I have skills all I have to do is, even if I don't have to teach AI, I can give this skill to AI. For that I simply have to click on "Show prompt." Copy this, come back to Claude, and I could just say, "Hey hey! What I want you to do is convert this article that you wrote. It sounds like a lot of AI to me. It sounds like slop. I want you to humanize this article. Please rewrite this article using a new skill called Humanizer."
 
-### Gap 4: Punctuation, Quoting, and Sentence Cadence
-- **Direct Quotes:**
-  - Wispr: `saying, "Please remember this."` (Proper capitalized quote).
-  - CrispType: `saying, "please remember this."` (Lowercase inside quotes).
-- **Dialogue & Questions:**
-  - Wispr: `You know what I have to do? I have to click on the save button...`
-  - CrispType: `And what I have to do? I have to click on the save button. That's it. I have to click on the save button saying...`
-- **Lists / Numerals:**
-  - Wispr: `here's the thing: 170 million new jobs...`
-  - CrispType: `here's the thing - 170 million new jobs...`
+I'm going to share the details about the skill so that you can install the skill. Once you have installed the skill, rewrite the whole article in a human way and there you go. That's a prompt that I have to give.
+
+Whatever I copied, right from here, you see this? I just copied this. I just come inside of Claude and I just paste it. That's it, guys. I just pasted. Click on the Enter button. I just did it some time back. It gave me this article, all this dumb article. I said, "The post feels like it's written by AI. Can you please humanize it? Install the skill, use the skill to rewrite the blog. Show me before and after. Here are the skill details."
+
+Whatever I copied from Skill Hunter, right? I just pasted it here. I don't even know what it is. I don't even need to know what it is. It basically installed the whole skill for me. It checked for 35 AI writing patterns and look at everything that it changed: before, after, why. Before, after, why. Look at all the changes it made guys. Drop in a heart if you think this is just insane.
+
+I just installed a skill which can convert any text that is written by AI into a human style and it literally wrote the whole article for me right here in a human way. Then I said, "Create a Claude talk for me" and it created a talk for me right here: the before, after, all the changes, the audit it made. It gave me the final article as well.
+
+Are you guys seeing the power of skills? Drop a boom in the chat so guys, they are able to realize how insanely powerful this is. You can literally teach hundreds of skills to an AI to get an AI to work like magic for you. You can get access to a platform like Skill Hunter if you have the money. If you don't have the money you can start building your own skills as well and there are a lot of free skills that you might find as well if you go into the internet.
+
+What I want to teach you is: hey understand the possibility of how you can get an AI to do the jobs for you. Now before, because we're talking about teaching AI, skills is something that you learn. There is still context and projects that are left. What do I mean by projects? Let's say I have this blood work of mine. This is a blood work of Tata Vananchi, of course, the old one back in November. It's a massive report, a 51-page report of all my blood: what are the reports and what is it doing? How is it doing and everything around it? 
+```
+
+### CrispType Output:
+```text
+Search for any skill I want and I can teach that to AI. For example, I can just search for human eyes. I want the skill which can convert text into a human style and you can see this. There are a bunch of skills that. MD review. There are literally. Different skills on this platform can humanize your text. There are skills for coding automation, writing, general purpose marketing, devops, and everything else. It has 5,000 skills that's why I paid good 10,000 rupees to get access to this platform right. And once I have skills, all I have to do is, even if I don’t have to teach AI, I can give this skill to AI. For that, I simply have to click on the show prompt. Okay, copy this. Come back to Claude, and I could just say. Hey. Hey, what I want you to do is I want you to convert this article that you wrote. It sounds a lot of AI tools. It sounds slop. So I want you to humanize this article. Please rewrite this article. Using a new skill called Humanizer, I’m going to share the details about it so that you can install the skill. Once you have installed the skill, rewrite the whole article in a human way. And there you go. That’s a promo that I have to give. Whatever I’ve copied right from here, you see this; I just copied this. I just came inside of Claude and I just pasted it. That's it, guys. I just paste it, click on the Enter button. And what? I just did it sometime back. It gave me this article, all this damn article. I said the post feels it's written by AI. Can you please humanize it? Install the skill, use the skill to rewrite the blog, show me before and after, here are the skill details, whatever I copied from Skill Hunter, right? I just pasted it here. I don't even need to know what it is. what? It basically installed the whole skill for me. It checked for 35 CI writing patterns and looked at everything that changed before, after, why? Before, after, right, look at all the changes it made, guys. Dropping a heart if you think this is just insane. I just installed a skill which can convert any text generated by AI into a human style. And what? It literally wrote the whole article for me. Right here. In a human way, I said, "create a clot talk for me." And what? It created a talk for me right here. The before, after, all the changes, the audit it made, and it gave me the final article as well. Drop a boom in the chat, guys, they are able to realize how insanely powerful this is. You can literally teach hundreds of skills to an AI to get an AI to work magic for you. And you can get access to a platform Skillhunter if you have the money. If you don't have the money, you can start building your own skills as well. And there are a lot of free skills that you might find as well if you go into the internet. But what I want to teach you is, hey, understand the possibility of how you can get an AI to do the jobs for you. Now, before, because we're talking about Teaching AI: Skills are things we learn. There is still context and projects left. What does "projects" mean? Let's say. Let's say I have this blood work of mine. Okay, this is a blood work of Tata Vananji, of course, from November. It’s a 51-page report on all my blood. What are the reports and what is it doing? How is it doing and everything around it?
+```
 
 ---
 
-## 3. Action Items for Next Backend/Model Polish Pass
+## Detailed Gap Analysis (Samples 1 & 2)
 
-1. **Paragraphing Engine (Layer 2 `refiner.py`):**
-   - Inject paragraph break heuristics (`\n\n`) on narrative shifts, rhetorical questions, and dialogue boundaries when transcripts exceed 50+ words.
-2. **False Start & Repeated Phrase Filter:**
-   - Strengthen multi-word n-gram deduplication and false start truncation (e.g. `"I'm gonna put both the I'm going to..."` -> `"I'm going to..."`).
-3. **Tech / AI / Indian Domain Dictionary Expansion:**
-   - Add default seeded domain entries to `SettingsStore` / server dictionary: `Claude`, `Anthropic`, `Vaibhav`, `AI`, `Superintelligence`, `Cursor`, `ChatGPT`.
-4. **Quotation Capitalization Guard:**
-   - Ensure quoted speech begins with standard uppercase (`"Please remember this"` instead of `"please remember this"`).
+### 1. Paragraphing & Visual Rhythm
+- **Wispr Flow:** Produces structured 9-paragraph reading flow with clear `\n\n` boundaries.
+- **CrispType:** Emits an unbroken monolithic block of text with zero paragraph breaks.
+
+### 2. Acoustic & Homophone Misrecognitions (Layer 1 ASR & Tech Lexicon)
+| Spoken Phrase | Wispr Flow | CrispType | Root Cause / Pattern |
+| :--- | :--- | :--- | :--- |
+| **"humanize"** | `"humanize"` | `human eyes` | Homophone split ("humanize" vs "human eyes"). Layer 2 lacked domain context to merge. |
+| **"₹10,000"** | `₹10,000` | `10,000 rupees` | Indian currency formatting rule missing (`₹` symbol). |
+| **"Claude"** | `Claude` | `Claude`, `clot`, `cloud`, `Claw` | Tech brand consistency across acoustic variations. |
+| **"AI writing"** | `AI writing` | `CI writing` | ASR acoustic letter confusion (`AI` vs `CI`). |
+| **"prompt"** | `prompt` | `promo` (in one place) | Suffix drop on fast speech (`prompt` -> `promo`). |
+| **"Vaibhav" / "Tata Vananchi"** | `Vaibhav`, `Tata Vananchi` | `right WebHub`, `Tata Vananji` | Indian names phonotactics. |
+
+### 3. Filler Phrase Artifacts ("And what?")
+- **CrispType pattern:** In Sample 2, CrispType frequently injected or preserved standalone *"And what?"* or *"what?"* fragments:
+  - *"click on the Enter button. And what? I just did it sometime back."*
+  - *"I don't even need to know what it is. what? It basically installed..."*
+  - *"In a human way, I said, 'create a clot talk for me.' And what? It created..."*
+- **Wispr Flow:** Completely removed or normalized these conversational rhetorical tics into seamless sentences.
+
+### 4. Sentence Fragments & Pauses
+- **CrispType:** Stuttered periods and short fragments:
+  - *"There are a bunch of skills that. MD review. There are literally. Different skills on this platform can humanize..."*
+  - *"Hey. Hey, what I want you to do..."*
+  - *"Let's say. Let's say I have this blood work..."*
+- **Wispr Flow:** Glued clauses together cleanly with colons, commas, or proper conjunctions:
+  - *"There are a bunch of skills like that: MD review, unslaw, humanize. There are literally 10 different skills..."*
+  - *"Hey hey! What I want you to do..."*
+  - *"Let's say I have this blood work of mine."*
+
+---
+
+## Consolidated Action Plan (For Final Tuning Pass)
+
+1. **Paragraph Segmentation:** Enable paragraph segmentation heuristics (`\n\n`) on topic shifts or every ~40-60 words in long utterances.
+2. **Homophone & AI Domain Disambiguation:**
+   - `"human eyes"` → `"humanize"` when context is skills, prompts, or writing.
+   - `"clot" / "cloud" / "Claw"` → `"Claude"` in LLM/prompt contexts.
+   - Currency symbol localization: `"10,000 rupees"` → `₹10,000`.
+3. **Conversational Tic & Fragment Cleaning:**
+   - Strip rhetorical filler prompts like dangling *"And what?"*, *"what?"*, repeated *"Let's say. Let's say..."*.
+   - Repair fragmented punctuation (*"There are literally. Different skills..."* → *"There are literally different skills..."*).
