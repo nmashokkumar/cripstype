@@ -181,7 +181,12 @@ object DictationProtocol {
         }
     }
 
-    fun computeRmsBars(pcm: ByteArray, length: Int = pcm.size, barCount: Int = 8): List<Float> {
+    fun computeRmsBars(
+        pcm: ByteArray,
+        length: Int = pcm.size,
+        barCount: Int = 8,
+        tick: Int = 0,
+    ): List<Float> {
         val sampleCount = (length / 2).coerceAtLeast(1)
         var sumSq = 0.0
         var i = 0
@@ -193,11 +198,18 @@ object DictationProtocol {
             i += 2
         }
         val rms = sqrt(sumSq / sampleCount)
-        val gain = (rms * 7.5).coerceIn(0.0, 1.0).toFloat()
-        val weights = floatArrayOf(0.40f, 0.68f, 0.90f, 1.0f, 1.0f, 0.90f, 0.68f, 0.40f)
+        val gated = ((rms - 0.004) / 0.065).coerceIn(0.0, 1.0)
+        val gain = Math.pow(gated, 0.58).toFloat()
+        val center = (barCount - 1).coerceAtLeast(1) / 2.0f
         return List(barCount) { idx ->
-            val w = weights[idx % weights.size]
-            (0.18f + gain * 0.82f * w).coerceIn(0.18f, 1.0f)
+            val dist = kotlin.math.abs(idx - center) / center
+            val bell = (1.0f - dist * dist * 0.72f).coerceIn(0.28f, 1.0f)
+            val ripple = if (gain > 0.05f) {
+                0.85f + 0.15f * kotlin.math.sin((tick * 0.7 + idx * 0.85)).toFloat()
+            } else {
+                1.0f
+            }
+            (0.18f + gain * 0.82f * bell * ripple).coerceIn(0.18f, 1.0f)
         }
     }
 

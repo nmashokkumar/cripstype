@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,10 +42,16 @@ sealed interface DictationUiState {
     data class Error(val message: String) : DictationUiState
 }
 
+enum class SessionTimerEvent {
+    WARNING_4_MIN,
+    CUTOFF_5_MIN,
+}
+
 class DictationEngine(
     private val settings: SettingsStore,
     private val scope: CoroutineScope,
     private val isNetworkAvailable: () -> Boolean = { true },
+    private val onSessionEvent: ((SessionTimerEvent) -> Unit)? = null,
     private val onDictationCompleted: ((DictationUiState.Done) -> Unit)? = null,
 ) : SpeechCaptureController {
     private val client = OkHttpClient.Builder()
@@ -59,8 +66,12 @@ class DictationEngine(
     private val _waveformBars = MutableStateFlow(List(11) { 0.18f })
     override val waveformBars: StateFlow<List<Float>> = _waveformBars.asStateFlow()
 
+    private val _warningMessage = MutableStateFlow<String?>(null)
+    override val warningMessage: StateFlow<String?> = _warningMessage.asStateFlow()
+
     private val recording = AtomicBoolean(false)
     private var captureJob: Job? = null
+    private var sessionLimitJob: Job? = null
     @Volatile private var activeRecorder: AudioRecord? = null
     @Volatile private var activeSocket: WebSocket? = null
     @Volatile private var wsHandshakeSent = false
@@ -84,7 +95,24 @@ class DictationEngine(
         }
         if (!recording.compareAndSet(false, true)) return
         _state.value = DictationUiState.Listening
-        _waveformBars.value = List(11) { 0.22f }
+        _waveformBars.value = List(11) { 0.18f }
+        _warningMessage.value = null
+        sessionLimitJob?.cancel()
+        sessionLimitJob = scope.launch {
+            delay(WARNING_AT_MS)
+            if (recording.get()) {
+                _warningMessage.value = "1 minute left before you reach the 5-minute limit."
+                onSessionEvent?.invoke(SessionTimerEvent.WARNING_4_MIN)
+                delay(WARNING_DISPLAY_MS)
+                _warningMessage.value = null
+                delay((MAX_SESSION_MS - WARNING_AT_MS - WARNING_DISPLAY_MS).coerceAtLeast(0L))
+                if (recording.get()) {
+                    DiagnosticsLog.record("WS STOP", "5-minute limit reached; auto-stopping")
+                    onSessionEvent?.invoke(SessionTimerEvent.CUTOFF_5_MIN)
+                    stop()
+                }
+            }
+        }
         packetsSent = 0
         bytesSent = 0
         wsHandshakeSent = false
@@ -199,13 +227,14 @@ class DictationEngine(
             activeRecorder = recorder
             val buffer = ByteArray(DictationProtocol.PACKET_BYTES)
             var lastBarsAt = 0L
+            var rmsTick = 0
             recorder.startRecording()
             try {
                 while (recording.get()) {
                     val read = recorder.read(buffer, 0, buffer.size)
                     if (read > 0) {
                         synchronized(pcmStream) {
-                            if (pcmStream.size() < 16_000 * 2 * 180) {
+                            if (pcmStream.size() < 16_000 * 2 * 300) {
                                 pcmStream.write(buffer, 0, read)
                             }
                         }
@@ -234,9 +263,14 @@ class DictationEngine(
                         }
 
                         val now = System.currentTimeMillis()
-                        if (now - lastBarsAt >= 55L) {
+                        if (now - lastBarsAt >= 48L) {
                             lastBarsAt = now
-                            _waveformBars.value = DictationProtocol.computeRmsBars(buffer, read, barCount = 11)
+                            rmsTick++
+                            val target = DictationProtocol.computeRmsBars(buffer, read, barCount = 11, tick = rmsTick)
+                            val prev = _waveformBars.value
+                            _waveformBars.value = List(11) { idx ->
+                                (prev.getOrElse(idx) { 0.18f } * 0.32f + target[idx] * 0.68f).coerceIn(0.18f, 1.0f)
+                            }
                         }
                     } else if (read < 0) {
                         break
@@ -253,6 +287,9 @@ class DictationEngine(
 
     override fun cancel() {
         val wasRecording = recording.getAndSet(false)
+        sessionLimitJob?.cancel()
+        sessionLimitJob = null
+        _warningMessage.value = null
         if (!wasRecording && _state.value == DictationUiState.Idle) return
         DiagnosticsLog.record("WS STOP", "Session cancelled by user")
         preOpenQueue.clear()
@@ -267,6 +304,9 @@ class DictationEngine(
 
     override fun stop() {
         if (!recording.compareAndSet(true, false)) return
+        sessionLimitJob?.cancel()
+        sessionLimitJob = null
+        _warningMessage.value = null
         _state.value = DictationUiState.Transcribing
         runCatching { activeRecorder?.stop() }
         val sessionSocket = activeSocket
@@ -347,5 +387,11 @@ class DictationEngine(
         }.onFailure { err ->
             DiagnosticsLog.record("ERROR", "Health failed: ${err.message}", isError = true)
         }
+    }
+
+    companion object {
+        const val WARNING_AT_MS = 240_000L
+        const val WARNING_DISPLAY_MS = 5_000L
+        const val MAX_SESSION_MS = 300_000L
     }
 }

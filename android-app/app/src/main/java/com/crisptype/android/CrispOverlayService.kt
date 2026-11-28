@@ -11,14 +11,18 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,7 +92,18 @@ class CrispOverlayService : LifecycleService() {
     private lateinit var engine: SpeechCaptureController
     private var overlayView: ComposeView? = null
     private var overlayLayoutParams: WindowManager.LayoutParams? = null
+    private var warningBannerView: ComposeView? = null
     private val viewTreeOwner = OverlayViewTreeOwner()
+
+    private fun triggerHaptic(heavy: Boolean = false) {
+        runCatching {
+            val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager ?: return
+            val effect = VibrationEffect.createPredefined(
+                if (heavy) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK
+            )
+            vm.defaultVibrator.vibrate(effect)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -103,6 +119,21 @@ class CrispOverlayService : LifecycleService() {
             settings = settings,
             scope = lifecycleScope,
             isNetworkAvailable = { BackgroundPersistenceHelper.isNetworkAvailable(applicationContext) },
+            onSessionEvent = { event ->
+                when (event) {
+                    SessionTimerEvent.WARNING_4_MIN -> triggerHaptic(heavy = false)
+                    SessionTimerEvent.CUTOFF_5_MIN -> {
+                        triggerHaptic(heavy = true)
+                        lifecycleScope.launch {
+                            Toast.makeText(
+                                applicationContext,
+                                "Session ended · 5-minute limit reached",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
+            },
         ) { done ->
             HistoryStore.get(applicationContext).recordDictation(done)
             lifecycleScope.launch {
@@ -198,6 +229,10 @@ class CrispOverlayService : LifecycleService() {
             runCatching { windowManager.removeView(v) }
         }
         overlayView = null
+        warningBannerView?.let { w ->
+            runCatching { windowManager.removeView(w) }
+        }
+        warningBannerView = null
         viewTreeOwner.onDestroy()
         super.onDestroy()
     }
@@ -263,12 +298,19 @@ class CrispOverlayService : LifecycleService() {
                             startActivity(openApp)
                         } else {
                             // Promote to MICROPHONE FGS while overlay UI is actively tapped
+                            triggerHaptic(heavy = false)
                             startOverlayForeground(allowMic = true)
                             engine.start(vis.activePackage)
                         }
                     },
-                    onCancel = { engine.cancel() },
-                    onStopAndSend = { engine.stop() },
+                    onCancel = {
+                        triggerHaptic(heavy = false)
+                        engine.cancel()
+                    },
+                    onStopAndSend = {
+                        triggerHaptic(heavy = true)
+                        engine.stop()
+                    },
                     onDrag = { dx, dy ->
                         val p = this@CrispOverlayService.overlayLayoutParams ?: return@CrispFloatingControl
                         val dm = resources.displayMetrics
@@ -290,6 +332,34 @@ class CrispOverlayService : LifecycleService() {
         overlayLayoutParams = params
         overlayView = view
         runCatching { windowManager.addView(view, params) }
+
+        val warnParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = (metrics.density * 56).roundToInt()
+        }
+        val warnView = ComposeView(this).apply {
+            visibility = View.GONE
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setViewTreeLifecycleOwner(viewTreeOwner)
+            setViewTreeViewModelStoreOwner(viewTreeOwner)
+            setViewTreeSavedStateRegistryOwner(viewTreeOwner)
+            setContent {
+                val msg by engine.warningMessage.collectAsState()
+                if (!msg.isNullOrBlank()) {
+                    SessionWarningPill(message = msg!!)
+                }
+            }
+        }
+        warningBannerView = warnView
+        runCatching { windowManager.addView(warnView, warnParams) }
     }
 
     private fun observeVisibilityAndEngine() {
@@ -324,6 +394,16 @@ class CrispOverlayService : LifecycleService() {
                 if (eng is DictationUiState.Error) {
                     delay(2600L)
                     engine.resetToIdle()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            engine.warningMessage.collectLatest { msg ->
+                val w = warningBannerView ?: return@collectLatest
+                val target = if (!msg.isNullOrBlank()) View.VISIBLE else View.GONE
+                if (w.visibility != target) {
+                    w.visibility = target
                 }
             }
         }
@@ -388,7 +468,7 @@ private fun CrispFloatingControl(
     val surfaceWarm = Color(0xFFF6F1EE)
     val borderWarm = Color(0xFFE3DBD6)
     val glyphInk = Color(0xFF2B2725)
-    val accentPlum = Color(0xFF8C5BA8)
+    val accentPlum = Color(0xFF7C4DDB)
 
     val dragModifier = Modifier
         .padding(10.dp) // Margin inside WRAP_CONTENT window so soft elevation shadows never clip
@@ -401,37 +481,27 @@ private fun CrispFloatingControl(
 
     when (uiState) {
         is DictationUiState.Idle -> {
-            // Crisp vector-drawn waveform trigger matching the clean 36-44dp rounded tile
+            // CrispType branded floating trigger matching CrispType's logo and #7C4DDB accent
             Box(
                 modifier = dragModifier
                     .shadow(4.dp, RoundedCornerShape(13.dp), clip = false)
                     .size(42.dp)
                     .clip(RoundedCornerShape(13.dp))
-                    .background(surfaceWarm)
-                    .border(1.dp, borderWarm, RoundedCornerShape(13.dp))
+                    .background(Color(0xFFFFFFFF))
+                    .border(1.5.dp, accentPlum.copy(alpha = 0.75f), RoundedCornerShape(13.dp))
                     .clickable {
                         hostView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         onStart()
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(18.dp)) {
-                    val heights = floatArrayOf(0.45f, 0.90f, 0.65f, 0.95f)
-                    val barW = size.width / 7f
-                    val gap = barW
-                    val radius = CornerRadius(barW / 2f, barW / 2f)
-                    heights.forEachIndexed { idx, frac ->
-                        val h = size.height * frac
-                        val x = idx * (barW + gap)
-                        val y = (size.height - h) / 2f
-                        drawRoundRect(
-                            color = glyphInk,
-                            topLeft = Offset(x, y),
-                            size = Size(barW, h),
-                            cornerRadius = radius,
-                        )
-                    }
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.crisptype_icon),
+                    contentDescription = "CrispType Dictate",
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
             }
         }
 
@@ -586,6 +656,54 @@ private fun CrispFloatingControl(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SessionWarningPill(message: String) {
+    Row(
+        modifier = Modifier
+            .padding(horizontal = 24.dp, vertical = 8.dp)
+            .shadow(8.dp, RoundedCornerShape(24.dp), clip = false)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFFFFFFFF))
+            .border(1.dp, Color(0xFFE8E6E0), RoundedCornerShape(24.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF141414)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(15.dp)) {
+                val heights = floatArrayOf(0.45f, 0.90f, 0.65f, 0.95f)
+                val barW = size.width / 7f
+                val gap = barW
+                val radius = CornerRadius(barW / 2f, barW / 2f)
+                heights.forEachIndexed { idx, frac ->
+                    val h = size.height * frac
+                    val x = idx * (barW + gap)
+                    val y = (size.height - h) / 2f
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(x, y),
+                        size = Size(barW, h),
+                        cornerRadius = radius,
+                    )
+                }
+            }
+        }
+        Text(
+            text = message,
+            color = Color(0xFF1C1C1C),
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 18.sp,
+        )
     }
 }
 

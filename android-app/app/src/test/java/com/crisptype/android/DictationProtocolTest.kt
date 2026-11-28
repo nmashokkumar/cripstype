@@ -79,6 +79,10 @@ class DictationProtocolTest {
         val bars = DictationProtocol.computeRmsBars(pcm)
         assertEquals(8, bars.size)
         assertTrue(bars.all { it in 0.18f..1.0f })
+
+        val bars11 = DictationProtocol.computeRmsBars(pcm, barCount = 11, tick = 1)
+        assertEquals(11, bars11.size)
+        assertTrue(bars11.all { it in 0.18f..1.0f })
     }
 
     @Test

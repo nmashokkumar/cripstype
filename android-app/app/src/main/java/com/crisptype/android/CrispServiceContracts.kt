@@ -61,6 +61,7 @@ interface TextInserter {
 interface SpeechCaptureController {
     val state: StateFlow<DictationUiState>
     val waveformBars: StateFlow<List<Float>>
+    val warningMessage: StateFlow<String?>
 
     fun start(appPackage: String = "")
     fun stop()
