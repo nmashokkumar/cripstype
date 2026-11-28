@@ -103,6 +103,14 @@ This file tracks observed bugs, edge cases, and improvements collected during te
   2. Add n-gram repeated clause and false start removal in `clean_post_llm_text()`.
   3. Expand seeded tech terms (`Claude`, `Anthropic`, `Cursor`, `Superintelligence`) in default dictionary.
   4. Fix quotation capitalization logic.
+  5. Strip conversational filler tics (*"And what?"*, *"But what?"*) and repair fragmented periods / double commas (`,,`).
+
+### IMP-002: Overlay Waveform Responsiveness, Haptic Feedback & 5-Minute Session Auto-Cutoff
+- **Observed Behavior:**
+  1. **Unnatural RMS Waveform (`screen-20261128-104525.mp4`):** CrispType's 11-bar waveform uses `weights[idx % 8]` (causing asymmetric wrapping on bars 8–10) and low gain sensitivity, making bars look static compared to Wispr Flow's fluid syllable-reactive waveform.
+  2. **Missing Haptic Vibration:** Wispr Flow triggers a subtle tactile vibration on start, cancel (`✕`), stop & send (`✓`), 4-minute warning, and 5-minute auto-cutoff.
+  3. **Missing 4-Min Warning & 5-Min Auto-Cutoff:** At 4:00, warn user with 1 minute left + vibration; at 5:00, automatically stop, transcribe & auto-paste, vibrate, and show `"Session ended, 5-minute limit reached"` notification/pill cue.
+- **Target Files (when ready to implement):** `DictationProtocol.kt`, `DictationEngine.kt`, `CrispOverlayService.kt`.
 
 ---
 

@@ -104,3 +104,75 @@ Search for any skill I want and I can teach that to AI. For example, I can just 
 3. **Conversational Tic & Fragment Cleaning:**
    - Strip rhetorical filler prompts like dangling *"And what?"*, *"what?"*, repeated *"Let's say. Let's say..."*.
    - Repair fragmented punctuation (*"There are literally. Different skills..."* → *"There are literally different skills..."*).
+
+---
+
+## Benchmark Sample 3: "TIDDEC Prompting, Gemini Notebook & Blood Work" (5-Minute Cutoff Test)
+
+### Wispr Flow Output (12 structured paragraphs):
+```text
+It starts from the plugin, reads everything, and understands the category of the prompt as fitness. Once it did it, it understood what the prompt score is. The original prompt score that I wrote was terrible, which is 3.8. It used a prompting framework called TIDDEC. I have no idea what it is because I'm not an expert prompt engineer.
+
+It used that framework and thought about what it needs to do. Guess what: look at the whole prompt that it wrote for me. Did you see this? I all of a sudden taught my AI how to become an expert prompt engineer using a plugin. I can simply copy this prompt, go inside of my Claude, and paste this. I have a fitness expert created with great instructions, great context, and then I can ask a question: "Hey I've been working out for the last 2 months but I've not put on any muscle. Is there anything in my blood that is off because of which I'm not putting on muscle?"
+
+Now when I send a simple question like this to my fitness coach, it has this incredible instruction that it created. It has this blood work of mine. It can go through all that information and come back to me with a great detailed answer like a top fitness expert.
+
+Guys, if you're liking what you're seeing, drop a boom in the chat because what you're seeing is not the usual stuff. What you're seeing is how a top AI orchestrator operates. Isn't this absolutely insane? Look at that. It went through all of my documents, used all my tools, and literally told me: "What are the metrics that could be off, and what should I do going forward as well?"
+
+Now here's the problem: a few people are like, "Saksham, it's okay man. Please drop off. If you want to give yourself reasons why you should not want to learn, you should actually drop off."
+
+Okay now, a few: "Here's a very important thing, right? The most important thing here is that a few people will be like, 'But for Claude we probably need a paid account.' Then you can do this for free as well."
+
+You know how you can do this for free? Instead of Claude you can simply go to gemini.google.com. Inside of Gemini you can click on the sidebar and there is something called a notebook. You can click on "Create New Notebook," call it whatever you want, and then you can see I can click on "Add Sources," upload the files that I want to, and click on "Notebook Settings. Paste the same instruction that I want to. Once I do that my fitness expert will basically be ready inside of Gemini."
+
+For Gemini if you want to create a notebook, notebooks are completely free. If you don't have the paid cloud account you can literally use the free Gemini account to build a notebook like this, upload the source, write the prompt right inside of it, and start using it. Yes isn't this cool?
+
+But you know what? Real magic comes when you click on this "Gemini Notebook" button because when you click on this "Gemini Notebook" button, it opens up something called Notebook LM, which is even more advanced. While you can ask questions here and it will give you answers, it also has these incredible options of creating an audio overview for you and creating a video for you on this topic.
+
+I can simply click on this button, "Audio Overview," and I can say, "Explain to me what the things are that are wrong in my report." I click and click on "Generate" and you know what? Gemini Notebook will literally create an audio explanation. It will literally create an audio explanation of my whole report and share it with me like a top doctor. It's like I'm talking to a doctor.
+
+You know what? I generated one of these sometime back. Hear this out: "This is the brief on Vibhav's blood work. Today we're diving into your ultra human peak male lab results, basically a personalized biological report card for a 32-year-old guy, to figure out exactly what's running perfectly (the goods) and which minor red flags need attention (the bads)."
+
+Guys isn't that insane? The bads. First the metabolic goods: your fasting blood sugar is a perfectly normal 82 and your HbA1c, and that's 
+```
+
+### CrispType Output (1 monolithic block — speed matched Wispr Flow!):
+```text
+Bridging understood the category of prog as fitness and once it did, it understood what the proc score was. The original prog score that I wrote was terrible at 3.8. So it used a proxy framework called TIDDEC; I have no idea what it is. Because I'm not an expert prompt engineer, so it used that framework, and what? It thought about what it needs to do. And guess what? Look at the whole prompt that it wrote for me. And you see this? I all of a sudden taught my AI how to become an expert prompt engineer using a plugin. And what? I can simply copy this prompt, go inside of my plot and paste this. And what? I have. A fitness expert created with great instructions, great context, and then I can ask a question. Hey, I’ve been working out for the last two months but I haven’t put on any muscle. Is there anything in my blood that is off because of which I’m not putting on muscle? And now when I send a simple question this to my fitness coach, It has this incredible instruction that it created. It has my blood work. It can go through all that information. And come back to me with a great, detailed answer a top fitness expert. Guys, if you’re liking what you’re seeing, drop a boom in the chat because what you’re seeing is not the usual stuff. Is how a top AI orchestrator operates. Isn't this absolutely insane? Look at that. It went through all of my documents, used all my tools, and literally told me what are the metrics that could be off and what I should do going forward as well. Now, here's the problem. A few people are Saksham, it's okay man. Please drop off. If you want to give yourself reasons on why you should not want to love, you should actually drop off. Okay. The most important thing here is that a few people will be "web," but for Claude, we probably need a paid account. Do this for free,, how you can do this for free. Instrument: Instrument Cluad, you can simply go to Gemini.google.com. Inside of Gemini, you can click on this sidebar and there is something called a notebook. Click on "Create New Book", call it whatever you want. Can see, I can click on Add Sources, upload the files that I want, and click on Notebook Settings, paste the same instruction there. Once I do that, my Fitness Expert will basically be ready inside. Gemini and for Gemini, if you want to create a notebook, they are completely free. So, if you don't have a paid cloud account, you can use the free Gemini account to build a notebook this. Upload the source. Write the prompt right inside of it and start using it. Yes, isn’t this cool? But what? Real magic comes when you click on this Gemini notebook button. Because when you click on this Gemini notebook button, it opens up something called Notebook LM, which is even more advanced. Why can you ask questions here? And it will give you answers, it also has these incredible options of creating an audio overview for you and creating a video for you on this topic. I can simply click on this button 'audio overview' and I can say Explain to me what are the things that are wrong in my report. I click and click on generate, and, Notebook Gemini will literally create an audio explanation. It will literally create a audio explanation of my whole report and share it with me, a top doctor. It’s I’m talking to a doctor. And what? I generated one of these sometime back. Hear this out. This is the brief on Vibob’s blood work. Today, we’re diving into your ultra-human peak mail lab results—basically a personalized biological report card for a 32-year-old guy—to figure out exactly what's running perfectly, the goods, and which minor red flags need attention. Bats, guys, isn’t that insane? The bats’ first metabolic good is a perfectly normal fasting blood sugar of 82, and their HBA1C is also not abnormal. Right, I told you it can do this too. I asked it the same thing. I asked it to make a video and check this out. It literally made a video of work.
+```
+
+### Sample 3 Specific Findings
+- **Speed:** CrispType transcription + auto-paste speed matched Wispr Flow directly on a ~5-minute continuous session.
+- **Additional ASR/Homophone Errors Observed:**
+  - `"prompt"` → `"prog"` / `"proc"` / `"proxy"` (`prompting framework`)
+  - `"Claude"` → `"plot"` / `"Cluad"` / `"cloud"`
+  - `"Instead of Claude"` → `"Instrument: Instrument Cluad"`
+  - `"Vaibhav's"` → `"Vibob's"`
+  - `"peak male"` → `"peak mail"`
+  - `"the bads"` → `"Bats"`
+  - `"why you should not want to learn"` → `"why you should not want to love"`
+  - `"And what?"` / `"But what?"` rhetorical filler tics & broken periods (`"And what? I have. A fitness expert..."`, `"Do this for free,,"`)
+
+---
+
+## Android UX & Overlay Parity Findings (From Screen Recording + Screenshots)
+
+### 1. Waveform / RMS Animation (`screen-20261128-104525.mp4`)
+- **Observed Problem:** CrispType's 11-bar waveform looks rigid and unnatural (`weights[idx % 8]` wraps indices 8–10 back to `0.40, 0.68, 0.90`, all bars scale together off one gain value, and speech gain is too low so bars barely move).
+- **Wispr Flow Reference:** Smooth, high-responsiveness center-weighted / rolling-history waveform bars that clearly bounce on every spoken syllable and settle cleanly to small dots in silence.
+
+### 2. Haptic / Vibration Feedback on Every Overlay Action
+- **Wispr Flow Reference:** Triggers a crisp subtle vibration (`Vibrator` / `VibrationEffect`) on:
+  - Tapping floating icon to **start** recording
+  - Tapping **✕ (cancel)**
+  - Tapping **✓ (stop & send)**
+  - **4:00 warning** & **5:00 auto-cutoff**
+
+### 3. 5-Minute Session Limit + 4-Minute Warning
+- **4:00 (1 minute remaining):** Subtle warning notification/pill cue + gentle vibration.
+- **5:00 (300s limit reached):** Automatically stops recording, runs transcription + auto-paste (never discards the 5 minutes of speech!), vibrates, shows `"Session ended, 5-minute limit reached"` toast/banner and system notification `"Session ended · Flow/CrispType supports up to 5 minutes per session"`.
+
+### 4. Style Presets Reference (From Wispr Flow Screenshots)
+- **Personal:** `Formal.` (Caps + Punctuation), `Casual` (Caps + Less punctuation), `very casual` (No caps + No punctuation)
+- **Work / Email / Other:** `Formal.` (Caps + Punctuation), `Casual` (Caps + Less punctuation), `Excited!` (Caps + Exclamation marks)
+
