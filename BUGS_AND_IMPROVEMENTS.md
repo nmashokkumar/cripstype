@@ -91,6 +91,19 @@ This file tracks observed bugs, edge cases, and improvements collected during te
   - Desktop (if mirroring): `App.tsx` / `Sidebar.tsx`.
 - **Status:** ✅ **Implemented on Android** — Removed duplicate drawer `Settings` and `SettingsDialog` dark theme toggle; added **"4. Allow Unrestricted Battery"** button in `SettingsDialog`.
 
+### BUG-004: Long Dictation Structuring & Formatting Gaps vs Wispr Flow (Webinar Benchmark)
+- **Observed Behavior:**
+  - **No Paragraph Breaks:** Transcripts exceeding 150+ words output as one giant block of text, whereas Wispr Flow segments into clean, readable paragraphs separated by `\n\n`.
+  - **False Start & Stutter Leakage:** Sentences with repeated speech (e.g., *"I'm gonna put both the I'm going to put both of them..."* and duplicate clause repetitions *"Okay, this was a prompt, right? I give exactly the same prompt. Okay, this was a prompt, right? I give exactly the same prompt."*) are retained verbatim by CrispType, while Wispr Flow cleans them completely.
+  - **Tech / Name Acoustic Misrecognition:** Common AI tech terms and Indian names get misrecognized (e.g., *"Claude"* -> *"cloud"* / *"Claw"*, *"Vaibhav"* -> *"right WebHub"*, *"AI"* -> *"AR"*, *"Superintelligence"* -> *"Super intelligence"*).
+  - **Quotation Capitalization:** Speech inside quotes begins lowercase (`"please remember this"` vs `"Please remember this."`).
+- **Benchmark Reference Document:** `BENCHMARK_WISPR_VS_CRISPTYPE.md`
+- **Target Actions:**
+  1. Update `refiner.py` system prompt and post-processing to enforce paragraph breaks (`\n\n`) on topic shifts or every ~40-60 words in long utterances.
+  2. Add n-gram repeated clause and false start removal in `clean_post_llm_text()`.
+  3. Expand seeded tech terms (`Claude`, `Anthropic`, `Cursor`, `Superintelligence`) in default dictionary.
+  4. Fix quotation capitalization logic.
+
 ---
 
 ## 3. Pending Items / Backlog
