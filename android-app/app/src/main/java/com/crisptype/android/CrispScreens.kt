@@ -1167,11 +1167,9 @@ fun SettingsDialog(
     settings: SettingsStore,
     historyStore: HistoryStore,
     palette: CrispPalette,
-    isDark: Boolean,
     hasMic: Boolean,
     hasOverlay: Boolean,
     accessibilityReady: Boolean,
-    onToggleTheme: (Boolean) -> Unit,
     onRequestMic: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1180,6 +1178,7 @@ fun SettingsDialog(
     var apiKey by remember { mutableStateOf(settings.apiKey) }
     var overlayEnabled by remember { mutableStateOf(settings.overlayEnabled) }
     var pasteMode by remember { mutableStateOf(settings.pasteMode) }
+    val batteryUnrestricted = remember { BackgroundPersistenceHelper.isBatteryOptimizationIgnored(context) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1223,15 +1222,6 @@ fun SettingsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Dark Theme", color = palette.text)
-                    Switch(checked = isDark, onCheckedChange = onToggleTheme)
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1300,6 +1290,21 @@ fun SettingsDialog(
                 ) {
                     Text(
                         if (accessibilityReady) "Accessibility: Connected" else "3. Enable CrispType Accessibility"
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(BackgroundPersistenceHelper.buildIgnoreBatteryOptimizationsIntent(context))
+                        }.onFailure {
+                            context.startActivity(BackgroundPersistenceHelper.buildBatteryOptimizationListIntent())
+                        }
+                    },
+                    enabled = !batteryUnrestricted,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (batteryUnrestricted) "Battery: Unrestricted" else "4. Allow Unrestricted Battery"
                     )
                 }
                 TextButton(

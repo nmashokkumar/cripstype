@@ -89,6 +89,7 @@ This file tracks observed bugs, edge cases, and improvements collected during te
 - **Target Files:**
   - Android: `CrispScreens.kt` (`SettingsDialog`), `MainActivity.kt` (navigation drawer bottom item).
   - Desktop (if mirroring): `App.tsx` / `Sidebar.tsx`.
+- **Status:** ✅ **Implemented on Android** — Removed duplicate drawer `Settings` and `SettingsDialog` dark theme toggle; added **"4. Allow Unrestricted Battery"** button in `SettingsDialog`.
 
 ---
 

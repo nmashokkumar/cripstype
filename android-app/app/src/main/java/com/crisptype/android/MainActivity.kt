@@ -306,21 +306,6 @@ private fun CrispTypeShell(
                             )
                         }
                     }
-
-                    NavigationDrawerItem(
-                        selected = false,
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            settingsOpen = true
-                        },
-                        icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings") },
-                        colors = NavigationDrawerItemDefaults.colors(
-                            unselectedTextColor = palette.textSecondary,
-                            unselectedIconColor = palette.textSecondary,
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                    )
                 }
             }
         },
@@ -415,11 +400,9 @@ private fun CrispTypeShell(
             settings = settings,
             historyStore = historyStore,
             palette = palette,
-            isDark = isDark,
             hasMic = hasMic,
             hasOverlay = hasOverlay,
             accessibilityReady = overlayVis.accessibilityConnected,
-            onToggleTheme = onToggleTheme,
             onRequestMic = requestPermissions,
             onDismiss = { settingsOpen = false },
         )
