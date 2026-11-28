@@ -320,6 +320,8 @@ export class StreamingDictationSession {
   private readonly displayUrl: string;
   private readonly handshakePayload: {
     type: 'start';
+    device: 'desktop';
+    tz_offset_min: number;
     api_key?: string;
     model?: string;
     preset: StylePreset;
@@ -349,6 +351,8 @@ export class StreamingDictationSession {
     const trimmedKey = options.apiKey?.trim();
     this.handshakePayload = {
       type: 'start',
+      device: 'desktop',
+      tz_offset_min: -new Date().getTimezoneOffset(),
       api_key: trimmedKey || undefined,
       model: options.model && options.model !== 'auto' ? options.model : undefined,
       preset: options.preset,
@@ -811,6 +815,55 @@ export async function batchTranscribeAudio(
       throw new Error(msg);
     }
     throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export interface ServerInsightsResponse {
+  ok: boolean;
+  total_words: number;
+  total_sessions: number;
+  avg_wpm: number;
+  time_saved_minutes: number;
+  total_fillers_removed: number;
+  day_streak: number;
+  daily_bars: { date_key: string; label: string; words: number }[];
+  wpm_trend: { label: string; wpm: number }[];
+  streak_calendar: { date_key: string; day_of_month: number; words: number; level: number }[];
+  app_breakdown: { app: string; words: number; percentage: number }[];
+  by_device: {
+    android: { words: number; sessions: number; time_saved_minutes: number };
+    desktop: { words: number; sessions: number; time_saved_minutes: number };
+  };
+}
+
+export async function fetchServerInsights(params: {
+  baseUrl: string;
+  apiKey?: string;
+  rangeDays: 7 | 30 | 0;
+  deviceFilter: 'all' | 'android' | 'desktop';
+  appDevice?: 'desktop' | 'android';
+}): Promise<ServerInsightsResponse | null> {
+  const baseUrl = normalizeBaseUrl(params.baseUrl);
+  if (!baseUrl) return null;
+  const tzOffsetMin = -new Date().getTimezoneOffset();
+  const rangeParam = params.rangeDays <= 0 ? 'all' : String(params.rangeDays);
+  const appDev = params.appDevice ?? 'desktop';
+  const url = `${baseUrl}/api/v1/insights?range_days=${rangeParam}&device=${params.deviceFilter}&app_device=${appDev}&tz_offset_min=${tzOffsetMin}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: buildAuthHeaders(params.apiKey),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as ServerInsightsResponse;
+    return json.ok ? json : null;
+  } catch {
+    return null;
   } finally {
     clearTimeout(timeout);
   }

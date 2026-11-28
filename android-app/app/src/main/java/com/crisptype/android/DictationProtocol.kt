@@ -1,7 +1,11 @@
 package com.crisptype.android
 
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 data class TranscriptResult(
@@ -128,8 +132,11 @@ object DictationProtocol {
                 )
             }
         }
+        val tzOffsetMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
         val root = JSONObject().apply {
             put("type", "start")
+            put("device", "android")
+            put("tz_offset_min", tzOffsetMin)
             put("preset", preset)
             put("app_context", appName)
             put("app_category", appCategory)
@@ -169,10 +176,13 @@ object DictationProtocol {
             val raw = obj.optString("raw_text", "").trim()
             val resolved = formatted.ifBlank { text }
             if (isFinal || resolved.isNotEmpty()) {
+                val resolvedRaw = raw.ifBlank { resolved }
+                val serverFillers = obj.optInt("filler_removed_count", 0)
+                val fillers = if (serverFillers > 0) serverFillers else estimateFillersRemoved(resolvedRaw, resolved)
                 TranscriptResult(
                     formattedText = resolved,
-                    rawText = raw.ifBlank { resolved },
-                    fillerRemovedCount = obj.optInt("filler_removed_count", 0),
+                    rawText = resolvedRaw,
+                    fillerRemovedCount = fillers,
                     durationMs = obj.optLong("duration_ms", 0L),
                 )
             } else {
@@ -253,5 +263,128 @@ object DictationProtocol {
         writeIntLe(40, dataLen)
         System.arraycopy(pcm, 0, out, 44, dataLen)
         return out
+    }
+
+    private val FILLER_REGEX = Regex("\\b(?:uh+|um+|erm+|hmm+|ah+|er+)\\b", RegexOption.IGNORE_CASE)
+
+    fun estimateFillersRemoved(rawText: String, formattedText: String): Int {
+        if (rawText.isBlank() || rawText == formattedText) return 0
+        val rawCount = FILLER_REGEX.findAll(rawText).count()
+        val fmtCount = FILLER_REGEX.findAll(formattedText).count()
+        return (rawCount - fmtCount).coerceAtLeast(0)
+    }
+
+    data class ServerDailyBar(val dateKey: String, val label: String, val words: Int)
+    data class ServerWpmPoint(val label: String, val wpm: Int)
+    data class ServerStreakCell(val dateKey: String, val dayOfMonth: Int, val words: Int, val level: Int)
+    data class ServerAppUsage(val app: String, val words: Int, val percentage: Int)
+    data class ServerDeviceStats(val words: Int, val sessions: Int, val timeSavedMinutes: Double)
+    data class ServerInsightsSummary(
+        val totalWords: Int,
+        val totalSessions: Int,
+        val avgWpm: Int,
+        val timeSavedMinutes: Double,
+        val totalFillersRemoved: Int,
+        val dayStreak: Int,
+        val dailyBars: List<ServerDailyBar>,
+        val wpmTrend: List<ServerWpmPoint>,
+        val streakCalendar: List<ServerStreakCell>,
+        val appBreakdown: List<ServerAppUsage>,
+        val androidStats: ServerDeviceStats,
+        val desktopStats: ServerDeviceStats,
+    )
+
+    private val insightsHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun fetchServerInsights(
+        serverUrl: String,
+        apiKey: String? = null,
+        rangeDays: Int,
+        deviceFilter: String = "all",
+        appDevice: String = "android",
+    ): ServerInsightsSummary? {
+        val base = runCatching { normalizeBaseUrl(serverUrl) }.getOrNull() ?: return null
+        val tzOffsetMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+        val rangeParam = if (rangeDays <= 0) "all" else rangeDays.toString()
+        val url = "$base/api/v1/insights?range_days=$rangeParam&device=$deviceFilter&app_device=$appDevice&tz_offset_min=$tzOffsetMin"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!apiKey.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        return runCatching {
+            insightsHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string() ?: return@use null
+                val json = JSONObject(body)
+                if (!json.optBoolean("ok", true)) return@use null
+
+                val barsArr = json.optJSONArray("daily_bars") ?: JSONArray()
+                val dailyBars = buildList {
+                    for (i in 0 until barsArr.length()) {
+                        val o = barsArr.optJSONObject(i) ?: continue
+                        add(ServerDailyBar(o.optString("date_key"), o.optString("label"), o.optInt("words", 0)))
+                    }
+                }
+                val wpmArr = json.optJSONArray("wpm_trend") ?: JSONArray()
+                val wpmTrend = buildList {
+                    for (i in 0 until wpmArr.length()) {
+                        val o = wpmArr.optJSONObject(i) ?: continue
+                        add(ServerWpmPoint(o.optString("label"), o.optInt("wpm", 0)))
+                    }
+                }
+                val streakArr = json.optJSONArray("streak_calendar") ?: JSONArray()
+                val streakCalendar = buildList {
+                    for (i in 0 until streakArr.length()) {
+                        val o = streakArr.optJSONObject(i) ?: continue
+                        add(
+                            ServerStreakCell(
+                                dateKey = o.optString("date_key"),
+                                dayOfMonth = o.optInt("day_of_month", 1),
+                                words = o.optInt("words", 0),
+                                level = o.optInt("level", 0),
+                            )
+                        )
+                    }
+                }
+                val appsArr = json.optJSONArray("app_breakdown") ?: JSONArray()
+                val appBreakdown = buildList {
+                    for (i in 0 until appsArr.length()) {
+                        val o = appsArr.optJSONObject(i) ?: continue
+                        add(ServerAppUsage(o.optString("app"), o.optInt("words", 0), o.optInt("percentage", 0)))
+                    }
+                }
+                val byDev = json.optJSONObject("by_device") ?: JSONObject()
+                val andObj = byDev.optJSONObject("android") ?: JSONObject()
+                val deskObj = byDev.optJSONObject("desktop") ?: JSONObject()
+
+                ServerInsightsSummary(
+                    totalWords = json.optInt("total_words", 0),
+                    totalSessions = json.optInt("total_sessions", 0),
+                    avgWpm = json.optInt("avg_wpm", 0),
+                    timeSavedMinutes = json.optDouble("time_saved_minutes", 0.0),
+                    totalFillersRemoved = json.optInt("total_fillers_removed", 0),
+                    dayStreak = json.optInt("day_streak", 0),
+                    dailyBars = dailyBars,
+                    wpmTrend = wpmTrend,
+                    streakCalendar = streakCalendar,
+                    appBreakdown = appBreakdown,
+                    androidStats = ServerDeviceStats(
+                        words = andObj.optInt("words", 0),
+                        sessions = andObj.optInt("sessions", 0),
+                        timeSavedMinutes = andObj.optDouble("time_saved_minutes", 0.0),
+                    ),
+                    desktopStats = ServerDeviceStats(
+                        words = deskObj.optInt("words", 0),
+                        sessions = deskObj.optInt("sessions", 0),
+                        timeSavedMinutes = deskObj.optDouble("time_saved_minutes", 0.0),
+                    ),
+                )
+            }
+        }.getOrNull()
     }
 }

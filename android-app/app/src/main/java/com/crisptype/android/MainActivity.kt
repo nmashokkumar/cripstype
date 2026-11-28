@@ -382,6 +382,7 @@ private fun CrispTypeShell(
                         onOpenSettings = { settingsOpen = true },
                     )
                     CrispNavPage.Insights -> InsightsScreen(
+                        settings = settings,
                         records = records,
                         palette = palette,
                         onGoToDictation = { activePage = CrispNavPage.Dictation },

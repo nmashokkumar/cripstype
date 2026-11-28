@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -236,20 +237,71 @@ private fun buildInsightsSummary(records: List<HistoryRecord>, rangeDays: Int): 
 
 @Composable
 fun InsightsScreen(
+    settings: SettingsStore,
     records: List<HistoryRecord>,
     palette: CrispPalette,
     onGoToDictation: () -> Unit = {},
     onCustomizeStyles: () -> Unit = {},
 ) {
-    var rangeDays by remember { mutableIntStateOf(7) }
-    val summary = remember(records, rangeDays) { buildInsightsSummary(records, rangeDays) }
+    var rangeDays by remember { mutableIntStateOf(7) } // 7, 30, or 0 (All time)
+    var deviceFilter by remember { mutableStateOf("all") } // "all", "android", "desktop"
+    var serverSummary by remember { mutableStateOf<DictationProtocol.ServerInsightsSummary?>(null) }
+
+    LaunchedEffect(rangeDays, deviceFilter, records.size) {
+        val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            DictationProtocol.fetchServerInsights(
+                serverUrl = settings.serverUrl,
+                apiKey = settings.apiKey,
+                rangeDays = rangeDays,
+                deviceFilter = deviceFilter,
+                appDevice = "android",
+            )
+        }
+        if (fetched != null) {
+            serverSummary = fetched
+        }
+    }
+
+    val localFallback = remember(records, rangeDays, deviceFilter) {
+        val localDays = if (rangeDays <= 0) 365 else rangeDays
+        if (deviceFilter == "desktop") {
+            InsightsSummaryData(0, 0, 0, 0.0, 0, 0, emptyList(), emptyList(), emptyList(), emptyList())
+        } else {
+            buildInsightsSummary(records, localDays)
+        }
+    }
+
+    val summary = remember(serverSummary, localFallback) {
+        val srv = serverSummary
+        if (srv != null) {
+            InsightsSummaryData(
+                totalWords = srv.totalWords,
+                totalSessions = srv.totalSessions,
+                avgWpm = srv.avgWpm,
+                timeSavedMinutes = srv.timeSavedMinutes,
+                totalFillersRemoved = srv.totalFillersRemoved,
+                dayStreak = srv.dayStreak,
+                dailyBars = srv.dailyBars.map { DailyBarPoint(it.dateKey, it.label, it.words) },
+                wpmTrend = srv.wpmTrend.map { WpmTrendPoint(it.label, it.wpm) },
+                streakCalendar = srv.streakCalendar.map { StreakCell(it.dateKey, it.dayOfMonth, it.words, it.level) },
+                appBreakdown = srv.appBreakdown.map { AppUsageRow(it.app, it.words, it.percentage) },
+            )
+        } else {
+            localFallback
+        }
+    }
+    val rangeLabel = when (rangeDays) {
+        7 -> "Last 7 days"
+        30 -> "Last 30 days"
+        else -> "All time"
+    }
     val maxBarWords = remember(summary.dailyBars) {
         max(10, summary.dailyBars.maxOfOrNull { it.words } ?: 10)
     }
     val peakWords = remember(summary.dailyBars) {
         summary.dailyBars.maxOfOrNull { it.words } ?: 0
     }
-    var selectedBarIndex by remember(rangeDays) { mutableStateOf<Int?>(null) }
+    var selectedBarIndex by remember(rangeDays, deviceFilter) { mutableStateOf<Int?>(null) }
 
     val heatmapColors = remember(palette.isDark) {
         if (palette.isDark) {
@@ -278,35 +330,71 @@ fun InsightsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Header + 7d / 30d toggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text("Insights", color = palette.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Computed locally from your ${summary.totalSessions} saved ${if (summary.totalSessions == 1) "dictation" else "dictations"}",
-                    color = palette.textMuted,
-                    fontSize = 12.5.sp,
-                )
+        // Header + Time Range + Device switches
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Insights", color = palette.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (serverSummary != null) {
+                            "Synced lifelong • ${summary.totalSessions} ${if (summary.totalSessions == 1) "session" else "sessions"}"
+                        } else {
+                            "Offline fallback • ${summary.totalSessions} saved ${if (summary.totalSessions == 1) "dictation" else "dictations"}"
+                        },
+                        color = palette.textMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceMuted)
+                        .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                ) {
+                    listOf(7 to "7 days", 30 to "30 days", 0 to "All time").forEach { (d, label) ->
+                        val active = rangeDays == d
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (active) palette.surface else Color.Transparent)
+                                .clickable { rangeDays = d }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                label,
+                                color = if (active) palette.text else palette.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
             }
+
+            // Device Switch: All (default) | Android | Desktop
             Row(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.surfaceMuted)
                     .border(1.dp, palette.border, RoundedCornerShape(10.dp))
                     .padding(3.dp),
             ) {
-                listOf(7 to "Last 7 days", 30 to "Last 30 days").forEach { (d, label) ->
-                    val active = rangeDays == d
+                listOf("all" to "All devices", "android" to "Android", "desktop" to "Desktop").forEach { (key, label) ->
+                    val active = deviceFilter == key
                     Box(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(7.dp))
                             .background(if (active) palette.surface else Color.Transparent)
-                            .clickable { rangeDays = d }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .clickable { deviceFilter = key }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             label,
@@ -319,7 +407,7 @@ fun InsightsScreen(
             }
         }
 
-        if (records.isEmpty()) {
+        if (summary.totalSessions == 0 && records.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -350,7 +438,7 @@ fun InsightsScreen(
                 MetricCard(
                     label = "Total words",
                     value = summary.totalWords.toString(),
-                    subtitle = "Across ${summary.totalSessions} sessions",
+                    subtitle = rangeLabel,
                     palette = palette,
                     modifier = Modifier.weight(1f),
                 )
@@ -382,6 +470,38 @@ fun InsightsScreen(
                 )
             }
 
+            val srv = serverSummary
+            if (srv != null && deviceFilter == "all") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text("Android", color = palette.textMuted, fontSize = 11.5.sp)
+                        Text(
+                            "${srv.androidStats.words} words • ${String.format(Locale.US, "%.1f", srv.androidStats.timeSavedMinutes)}m saved",
+                            color = palette.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("Desktop", color = palette.textMuted, fontSize = 11.5.sp)
+                        Text(
+                            "${srv.desktopStats.words} words • ${String.format(Locale.US, "%.1f", srv.desktopStats.timeSavedMinutes)}m saved",
+                            color = palette.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
             // Words Per Day Bar Chart
             Column(
                 modifier = Modifier
@@ -399,7 +519,12 @@ fun InsightsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Words per day", color = palette.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Daily dictated volume over the last $rangeDays days", color = palette.textMuted, fontSize = 12.sp)
+                        Text(
+                            if (rangeDays <= 0) "Auto-binned dictated volume across all time"
+                            else "Daily dictated volume over the last $rangeDays days",
+                            color = palette.textMuted,
+                            fontSize = 12.sp,
+                        )
                     }
                     Text("Peak: $peakWords words", color = palette.textSecondary, fontSize = 12.sp)
                 }
@@ -411,14 +536,20 @@ fun InsightsScreen(
                     }
                 }
 
+                val barCount = summary.dailyBars.size.coerceAtLeast(1)
+                val step = when {
+                    barCount <= 10 -> 1
+                    barCount <= 20 -> 3
+                    else -> 5
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().height(155.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (rangeDays == 7) 8.dp else 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (barCount <= 10) 8.dp else 3.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     summary.dailyBars.forEachIndexed { idx, bar ->
                         val frac = if (bar.words > 0) max(0.08f, bar.words.toFloat() / maxBarWords.toFloat()) else 0.035f
-                        val showLabel = rangeDays == 7 || idx % 5 == 0 || idx == summary.dailyBars.lastIndex
+                        val showLabel = idx % step == 0 || idx == summary.dailyBars.lastIndex
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -433,7 +564,7 @@ fun InsightsScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(if (rangeDays == 7) 0.65f else 0.9f)
+                                        .fillMaxWidth(if (barCount <= 10) 0.65f else 0.9f)
                                         .fillMaxHeight(frac)
                                         .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
                                         .background(if (bar.words > 0) palette.accent.copy(alpha = 0.9f) else palette.border.copy(alpha = 0.7f)),
@@ -521,7 +652,12 @@ fun InsightsScreen(
                         if (coords.size >= 2) {
                             val linePath = Path().apply {
                                 moveTo(coords.first().x, coords.first().y)
-                                coords.drop(1).forEach { lineTo(it.x, it.y) }
+                                for (i in 1 until coords.size) {
+                                    val prev = coords[i - 1]
+                                    val curr = coords[i]
+                                    val cpx = (prev.x + curr.x) / 2f
+                                    cubicTo(cpx, prev.y, cpx, curr.y, curr.x, curr.y)
+                                }
                             }
                             val areaPath = Path().apply {
                                 addPath(linePath)

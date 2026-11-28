@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useFlowStore } from '../store/useFlowStore';
 import { computeInsights } from '../utils/textPipeline';
+import { fetchServerInsights, type ServerInsightsResponse } from '../services/api';
 
 const HEATMAP_COLORS = [
   'bg-[var(--flow-surface-muted)] border border-[var(--flow-border-subtle)]',
@@ -12,16 +13,80 @@ const HEATMAP_COLORS = [
 
 export function InsightsPage() {
   const history = useFlowStore((s) => s.history);
+  const settings = useFlowStore((s) => s.settings);
   const setActivePage = useFlowStore((s) => s.setActivePage);
-  const [range, setRange] = useState<7 | 30>(7);
+  const [range, setRange] = useState<7 | 30 | 0>(7);
+  const [deviceFilter, setDeviceFilter] = useState<'all' | 'android' | 'desktop'>('all');
+  const [serverData, setServerData] = useState<ServerInsightsResponse | null>(null);
 
-  const summary = useMemo(() => computeInsights(history, range), [history, range]);
+  useEffect(() => {
+    let cancelled = false;
+    fetchServerInsights({
+      baseUrl: settings.backendUrl,
+      apiKey: settings.apiKey,
+      rangeDays: range,
+      deviceFilter,
+      appDevice: 'desktop',
+    }).then((res) => {
+      if (!cancelled && res) setServerData(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.backendUrl, settings.apiKey, range, deviceFilter, history.length]);
+
+  const localSummary = useMemo(() => {
+    if (deviceFilter === 'android') {
+      return {
+        totalWords: 0,
+        totalSessions: 0,
+        avgWpm: 0,
+        timeSavedMinutes: 0,
+        totalFillersRemoved: 0,
+        totalCorrectionsApplied: 0,
+        dayStreak: 0,
+        dailyBars: [],
+        wpmTrend: [],
+        streakCalendar: [],
+        appBreakdown: [],
+      };
+    }
+    return computeInsights(history, range <= 0 ? 365 : range);
+  }, [history, range, deviceFilter]);
+
+  const summary = useMemo(() => {
+    if (!serverData) return localSummary;
+    return {
+      totalWords: serverData.total_words,
+      totalSessions: serverData.total_sessions,
+      avgWpm: serverData.avg_wpm,
+      timeSavedMinutes: serverData.time_saved_minutes,
+      totalFillersRemoved: serverData.total_fillers_removed,
+      totalCorrectionsApplied: localSummary.totalCorrectionsApplied,
+      dayStreak: serverData.day_streak,
+      dailyBars: serverData.daily_bars.map((b) => ({
+        dateKey: b.date_key,
+        label: b.label,
+        words: b.words,
+      })),
+      wpmTrend: serverData.wpm_trend,
+      streakCalendar: serverData.streak_calendar.map((c) => ({
+        dateKey: c.date_key,
+        dayOfMonth: c.day_of_month,
+        words: c.words,
+        level: c.level as 0 | 1 | 2 | 3 | 4,
+      })),
+      appBreakdown: serverData.app_breakdown,
+    };
+  }, [serverData, localSummary]);
+
+  const rangeLabel = range === 7 ? 'Last 7 days' : range === 30 ? 'Last 30 days' : 'All time';
   const maxBarWords = useMemo(
     () => Math.max(10, ...summary.dailyBars.map((d) => d.words)),
     [summary.dailyBars]
   );
 
-  // Build WPM SVG polyline points
+  // Build smooth cubic Bezier WPM SVG path
   const wpmChart = useMemo(() => {
     const pts = summary.wpmTrend;
     if (pts.length === 0) return null;
@@ -42,7 +107,16 @@ export function InsightsPage() {
       return { x, y, ...p };
     });
 
-    const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+    const lineParts = [`M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`];
+    for (let i = 1; i < coords.length; i++) {
+      const prev = coords[i - 1];
+      const curr = coords[i];
+      const cpx = ((prev.x + curr.x) / 2).toFixed(1);
+      lineParts.push(
+        `C ${cpx} ${prev.y.toFixed(1)}, ${cpx} ${curr.y.toFixed(1)}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`
+      );
+    }
+    const linePath = lineParts.join(' ');
     const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(height - padY).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(height - padY).toFixed(1)} Z`;
 
     return { width, height, coords, linePath, areaPath, minVal, maxVal };
@@ -57,42 +131,61 @@ export function InsightsPage() {
             Insights
           </h1>
           <p className="mt-1 text-[13.5px] text-[var(--flow-text-muted)]">
-            Computed locally from your {summary.totalSessions} saved{' '}
+            {serverData ? 'Synced lifelong across devices' : 'Offline fallback'} · {summary.totalSessions}{' '}
             {summary.totalSessions === 1 ? 'dictation' : 'dictations'}
           </p>
         </div>
 
-        <div
-          className="inline-flex items-center gap-1 p-1 rounded-[11px] bg-[var(--flow-surface-muted)] border border-[var(--flow-border)]"
-          role="group"
-          aria-label="Date range"
-        >
-          <button
-            type="button"
-            onClick={() => setRange(7)}
-            className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              range === 7
-                ? 'bg-[var(--flow-surface)] text-[var(--flow-text)] shadow-xs'
-                : 'text-[var(--flow-text-secondary)] hover:text-[var(--flow-text)]'
-            }`}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex items-center gap-1 p-1 rounded-[11px] bg-[var(--flow-surface-muted)] border border-[var(--flow-border)]"
+            role="group"
+            aria-label="Device filter"
           >
-            Last 7 days
-          </button>
-          <button
-            type="button"
-            onClick={() => setRange(30)}
-            className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              range === 30
-                ? 'bg-[var(--flow-surface)] text-[var(--flow-text)] shadow-xs'
-                : 'text-[var(--flow-text-secondary)] hover:text-[var(--flow-text)]'
-            }`}
+            {(['all', 'android', 'desktop'] as const).map((dev) => (
+              <button
+                key={dev}
+                type="button"
+                onClick={() => setDeviceFilter(dev)}
+                className={`rounded-[8px] px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  deviceFilter === dev
+                    ? 'bg-[var(--flow-surface)] text-[var(--flow-text)] shadow-xs'
+                    : 'text-[var(--flow-text-secondary)] hover:text-[var(--flow-text)]'
+                }`}
+              >
+                {dev === 'all' ? 'All' : dev === 'android' ? 'Android' : 'Desktop'}
+              </button>
+            ))}
+          </div>
+
+          <div
+            className="inline-flex items-center gap-1 p-1 rounded-[11px] bg-[var(--flow-surface-muted)] border border-[var(--flow-border)]"
+            role="group"
+            aria-label="Date range"
           >
-            Last 30 days
-          </button>
+            {([
+              [7, 'Last 7 days'],
+              [30, 'Last 30 days'],
+              [0, 'All time'],
+            ] as const).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setRange(val)}
+                className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  range === val
+                    ? 'bg-[var(--flow-surface)] text-[var(--flow-text)] shadow-xs'
+                    : 'text-[var(--flow-text-secondary)] hover:text-[var(--flow-text)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {history.length === 0 ? (
+      {summary.totalSessions === 0 && history.length === 0 ? (
         <div className="rounded-[20px] bg-[var(--flow-surface)] border border-[var(--flow-border)] p-12 text-center space-y-3">
           <p className="font-serif-display text-[22px] text-[var(--flow-text)]">
             No dictation data yet
@@ -118,7 +211,7 @@ export function InsightsPage() {
                 {summary.totalWords.toLocaleString()}
               </div>
               <p className="mt-2 text-[12px] text-[var(--flow-text-secondary)] tabular-nums">
-                Across {summary.totalSessions} sessions
+                {rangeLabel}
               </p>
             </div>
 
@@ -164,24 +257,47 @@ export function InsightsPage() {
             </div>
           </section>
 
+          {serverData && deviceFilter === 'all' && (
+            <section className="rounded-[16px] bg-[var(--flow-surface)] border border-[var(--flow-border)] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-6">
+                <div>
+                  <span className="text-[11.5px] text-[var(--flow-text-muted)]">Android</span>
+                  <div className="text-[13.5px] font-medium text-[var(--flow-text)] tabular-nums">
+                    {serverData.by_device.android.words.toLocaleString()} words · {serverData.by_device.android.time_saved_minutes}m saved
+                  </div>
+                </div>
+                <div className="h-6 w-px bg-[var(--flow-border)]" />
+                <div>
+                  <span className="text-[11.5px] text-[var(--flow-text-muted)]">Desktop</span>
+                  <div className="text-[13.5px] font-medium text-[var(--flow-text)] tabular-nums">
+                    {serverData.by_device.desktop.words.toLocaleString()} words · {serverData.by_device.desktop.time_saved_minutes}m saved
+                  </div>
+                </div>
+              </div>
+              <span className="text-[11.5px] text-[var(--flow-text-muted)]">Most-used apps below stays Desktop-only</span>
+            </section>
+          )}
+
           {/* Words Per Day Bar Chart */}
           <section className="rounded-[18px] bg-[var(--flow-surface)] border border-[var(--flow-border)] p-6">
             <div className="flex items-center justify-between mb-6">
               <div>
                 <h2 className="text-[16px] font-semibold text-[var(--flow-text)]">Words per day</h2>
                 <p className="text-[12.5px] text-[var(--flow-text-muted)]">
-                  Daily dictated volume over the last {range} days
+                  {range <= 0 ? 'Auto-binned dictated volume across all time' : `Daily dictated volume over the last ${range} days`}
                 </p>
               </div>
               <span className="text-[12.5px] text-[var(--flow-text-secondary)] tabular-nums">
-                Peak: {Math.max(...summary.dailyBars.map((d) => d.words))} words
+                Peak: {Math.max(0, ...summary.dailyBars.map((d) => d.words))} words
               </span>
             </div>
 
             <div className="h-[190px] flex items-end gap-1.5 sm:gap-2.5 pt-4">
               {summary.dailyBars.map((bar, idx) => {
                 const heightPct = bar.words > 0 ? Math.max(8, Math.round((bar.words / maxBarWords) * 100)) : 3;
-                const showLabel = range === 7 || idx % 5 === 0 || idx === summary.dailyBars.length - 1;
+                const barCount = summary.dailyBars.length;
+                const step = barCount <= 10 ? 1 : barCount <= 20 ? 3 : 5;
+                const showLabel = idx % step === 0 || idx === summary.dailyBars.length - 1;
                 return (
                   <div key={bar.dateKey} className="flex-1 flex flex-col items-center h-full justify-end group">
                     <div className="relative w-full flex-1 flex items-end justify-center">

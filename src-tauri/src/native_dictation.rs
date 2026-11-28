@@ -119,6 +119,7 @@ pub fn build_start_handshake(
 ) -> Value {
     let mut obj = json!({
         "type": "start",
+        "device": "desktop",
         "preset": preset,
         "app_context": app_name,
         "app_category": app_category,
