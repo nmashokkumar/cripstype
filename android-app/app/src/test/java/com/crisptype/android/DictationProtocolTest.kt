@@ -84,6 +84,7 @@ class DictationProtocolTest {
     @Test
     fun bankingDetector_blocksRestrictedAppsAndPasswords() {
         assertTrue(BankingAppDetector.isRestrictedPackage("com.enstage.wibmo.hdfc"))
+        assertTrue(BankingAppDetector.isRestrictedPackage("in.org.npci.upiapp"))
         assertTrue(BankingAppDetector.isRestrictedPackage("com.google.android.apps.nbu.paisa.user"))
         assertTrue(BankingAppDetector.isRestrictedPackage("com.phonepe.app"))
         assertTrue(BankingAppDetector.isRestrictedPackage("net.one97.paytm"))

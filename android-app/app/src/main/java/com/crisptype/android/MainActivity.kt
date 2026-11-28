@@ -134,7 +134,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         settings = SettingsStore(applicationContext)
         historyStore = HistoryStore.get(applicationContext)
-        engine = DictationEngine(settings, lifecycleScope) { done ->
+        CrispStateCoordinator.ensureBridgeBound(applicationContext)
+        CrispStateCoordinator.setOverlayEnabled(settings.overlayEnabled)
+        OverlayRecoveryJobService.schedulePeriodic(applicationContext)
+        engine = DictationEngine(
+            settings = settings,
+            scope = lifecycleScope,
+            isNetworkAvailable = { BackgroundPersistenceHelper.isNetworkAvailable(applicationContext) },
+        ) { done ->
             historyStore.recordDictation(done)
         }
 
@@ -210,10 +217,12 @@ private fun CrispTypeShell(
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                CrispStateCoordinator.ensureBridgeBound(context)
                 hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
                 hasOverlay = Settings.canDrawOverlays(context)
                 if (hasOverlay && settings.overlayEnabled) {
+                    OverlayRecoveryJobService.schedulePeriodic(context)
                     CrispOverlayService.start(context)
                 }
             }

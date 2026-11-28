@@ -42,6 +42,14 @@ class SettingsStore(context: Context) {
             prefs.edit().putString(KEY_PASTE_MODE, clean).apply()
         }
 
+    var overlayX: Int
+        get() = prefs.getInt(KEY_OVERLAY_X, UNSET_COORD)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_X, value).apply()
+
+    var overlayY: Int
+        get() = prefs.getInt(KEY_OVERLAY_Y, UNSET_COORD)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_Y, value).apply()
+
     fun getStyleForCategory(category: String): String {
         val key = "style_$category"
         val default = when (category) {
@@ -119,8 +127,11 @@ class SettingsStore(context: Context) {
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_TIPS_DISMISSED = "tips_dismissed"
         private const val KEY_PASTE_MODE = "paste_mode"
+        private const val KEY_OVERLAY_X = "overlay_x"
+        private const val KEY_OVERLAY_Y = "overlay_y"
         private const val KEY_DICTIONARY = "custom_dictionary"
         private const val KEY_DICT_SEEDED = "dict_seeded_v1"
+        const val UNSET_COORD = Int.MIN_VALUE
         const val PASTE_MODE_DIRECT = "direct"
         const val PASTE_MODE_CLIPBOARD = "clipboard"
         const val DEFAULT_SERVER_URL = "https://8000-agq75oq6i7eazd5pahfhehvvj4.instabox.tech"

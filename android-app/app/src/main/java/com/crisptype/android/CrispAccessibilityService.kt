@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Bundle
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -15,18 +16,23 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- * Lightweight Android 14+ accessibility monitor marked as isAccessibilityTool=true.
- * Verifies every insertion attempt and falls back automatically from InputConnection.commitText()
- * to cursor-preserving ACTION_SET_TEXT and ACTION_PASTE so auto-paste works across all apps.
+ * Isolated `:accessibility` process service marked as `isAccessibilityTool=true`.
+ * Monitors keyboard/app focus changes, enforces banking/password privacy hides (including
+ * `FLAG_SECURE` windows), revives [CrispOverlayService] if killed, and verifies text insertion.
  */
-class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.TextInserter {
+class CrispAccessibilityService : AccessibilityService(), TextInserter {
 
     private var activeInputMethod: CrispInputMethod? = null
+    @Volatile
+    private var lastEventPackage: String? = null
+    @Volatile
+    private var lastReviveAttemptMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        CrispStateCoordinator.setAccessibilityConnected(true)
-        CrispStateCoordinator.registerTextInserter(this)
+        AccessibilityProcessRuntime.activeInserter = this
+        AccessibilityProcessRuntime.setConnectionState(true)
+        reviveOverlayIfNeeded()
         evaluateWindows()
     }
 
@@ -40,48 +46,86 @@ class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+        val evtPkg = event.packageName?.toString()?.takeIf {
+            it.isNotBlank() && it != packageName && !it.contains("inputmethod")
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
         ) {
+            if (evtPkg != null) {
+                lastEventPackage = evtPkg
+            }
+            evaluateWindows()
+        } else if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             evaluateWindows()
         }
     }
 
     override fun onInterrupt() {
-        CrispStateCoordinator.updateFocusState(
-            inputFocused = false,
-            keyboardVisible = false,
+        AccessibilityProcessRuntime.publishFocus(
+            FocusSnapshot(inputFocused = false, keyboardVisible = false)
         )
     }
 
     override fun onDestroy() {
-        CrispStateCoordinator.registerTextInserter(null)
-        CrispStateCoordinator.setAccessibilityConnected(false)
+        if (AccessibilityProcessRuntime.activeInserter === this) {
+            AccessibilityProcessRuntime.activeInserter = null
+        }
+        AccessibilityProcessRuntime.setConnectionState(false)
         activeInputMethod = null
         super.onDestroy()
+    }
+
+    private fun reviveOverlayIfNeeded() {
+        if (AccessibilityProcessRuntime.hasActiveClient()) return
+        if (!Settings.canDrawOverlays(this)) return
+        if (!AccessibilityProcessRuntime.isOverlayEnabledInA11yProcess(this)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastReviveAttemptMs < 1500L) return
+        lastReviveAttemptMs = now
+        CrispOverlayService.start(applicationContext, allowMicForeground = false)
     }
 
     private fun evaluateWindows() {
         val winList = runCatching { windows }.getOrNull().orEmpty()
         val hasIme = winList.any { w -> w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         var topAppPackage: String? = null
+        var sawSecureOrNullRootApp = false
+
         for (w in winList) {
             if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION && (w.isActive || w.isFocused)) {
-                val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
+                val root = runCatching { w.root }.getOrNull()
+                if (root == null) {
+                    sawSecureOrNullRootApp = true
+                    continue
+                }
+                val pkg = runCatching { root.packageName?.toString() }.getOrNull()
                 if (!pkg.isNullOrBlank() && pkg != packageName && !pkg.contains("inputmethod")) {
                     topAppPackage = pkg
                     break
                 }
             }
         }
+
+        // Banking screens with FLAG_SECURE often return w.root == null; fall back to last window event pkg.
+        if (topAppPackage == null && sawSecureOrNullRootApp) {
+            topAppPackage = lastEventPackage
+        }
+
         val restricted = BankingAppDetector.isRestrictedPackage(topAppPackage)
-        CrispStateCoordinator.updateFocusState(
-            keyboardVisible = hasIme,
-            activePackage = topAppPackage,
-            isRestrictedBankingApp = restricted,
-            inputFocused = if (restricted) false else null,
+        AccessibilityProcessRuntime.publishFocus(
+            FocusSnapshot(
+                keyboardVisible = hasIme,
+                activePackage = topAppPackage,
+                isRestrictedBankingApp = restricted,
+                inputFocused = if (restricted) false else null,
+            )
         )
+
+        // Instant self-healing if Recents swipe or OEM reclaimed the main process before recovery job ran
+        if (hasIme && !restricted) {
+            reviveOverlayIfNeeded()
+        }
     }
 
     private fun isEditableLike(node: AccessibilityNodeInfo): Boolean {
@@ -110,30 +154,35 @@ class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.
             val root = runCatching { w.root }.getOrNull() ?: continue
             val pkg = root.packageName?.toString().orEmpty()
             if (pkg == packageName || pkg.contains("inputmethod")) continue
-            val focusedHit = findEditableNodeDfs(root, requireFocus = true)
+            val focusedHit = findEditableNodeDfs(root, requireFocus = true, depth = 0)
             if (focusedHit != null) return focusedHit
         }
         if (activeRoot != null) {
-            val hit = findEditableNodeDfs(activeRoot, requireFocus = false)
+            val hit = findEditableNodeDfs(activeRoot, requireFocus = false, depth = 0)
             if (hit != null) return hit
         }
         for (w in appWindows) {
             val root = runCatching { w.root }.getOrNull() ?: continue
             val pkg = root.packageName?.toString().orEmpty()
             if (pkg == packageName || pkg.contains("inputmethod")) continue
-            val hit = findEditableNodeDfs(root, requireFocus = false)
+            val hit = findEditableNodeDfs(root, requireFocus = false, depth = 0)
             if (hit != null) return hit
         }
         return null
     }
 
-    private fun findEditableNodeDfs(node: AccessibilityNodeInfo, requireFocus: Boolean): AccessibilityNodeInfo? {
+    private fun findEditableNodeDfs(
+        node: AccessibilityNodeInfo,
+        requireFocus: Boolean,
+        depth: Int,
+    ): AccessibilityNodeInfo? {
+        if (depth > MAX_DFS_DEPTH) return null
         if (isEditableLike(node) && (!requireFocus || node.isFocused || node.isAccessibilityFocused)) {
             return node
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val hit = findEditableNodeDfs(child, requireFocus)
+            val hit = findEditableNodeDfs(child, requireFocus, depth + 1)
             if (hit != null) return hit
         }
         return null
@@ -149,11 +198,12 @@ class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return@withContext false
 
-        // Safety check right at insertion time
+        // Live privacy check right at insertion time
         evaluateWindows()
-        val state = CrispStateCoordinator.visibility.value
-        if (state.isRestrictedBankingApp || state.isPasswordField) {
-            DiagnosticsLog.record("INSERT", "Skipped: banking/password protection", isError = false)
+        val snap = AccessibilityProcessRuntime.latestFocus
+        val restrictedPkg = BankingAppDetector.isRestrictedPackage(snap.activePackage)
+        if (snap.isRestrictedBankingApp == true || snap.isPasswordField == true || restrictedPkg) {
+            AccessibilityProcessRuntime.emitDiagnostic("INSERT", "Skipped: banking/password protection")
             return@withContext false
         }
 
@@ -171,17 +221,17 @@ class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.
                     delay(70L)
                     focused.refresh()
                     val afterText = if (focused.isShowingHintText) "" else focused.text?.toString().orEmpty()
-                    if (afterText.length > beforeText.length || afterText.contains(cleanText.take(12))) {
-                        DiagnosticsLog.record("INSERT", "Inserted via InputConnection.commitText")
+                    if (afterText != beforeText && (afterText.length >= beforeText.length || afterText.contains(cleanText.take(12)))) {
+                        AccessibilityProcessRuntime.emitDiagnostic("INSERT", "Inserted via InputConnection.commitText")
                         return@withContext true
                     }
-                    DiagnosticsLog.record("INSERT", "commitText silent no-op; trying ACTION_SET_TEXT")
+                    AccessibilityProcessRuntime.emitDiagnostic("INSERT", "commitText silent no-op; trying ACTION_SET_TEXT")
                 } else {
-                    DiagnosticsLog.record("INSERT", "Sent via InputConnection.commitText")
+                    AccessibilityProcessRuntime.emitDiagnostic("INSERT", "Sent via InputConnection.commitText")
                     return@withContext true
                 }
             } else {
-                DiagnosticsLog.record("INSERT", "InputConnection.commitText returned false; trying node actions")
+                AccessibilityProcessRuntime.emitDiagnostic("INSERT", "InputConnection.commitText failed; trying node actions")
             }
         }
 
@@ -205,7 +255,7 @@ class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursorEnd)
                 }
                 focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
-                DiagnosticsLog.record("INSERT", "Inserted directly via ACTION_SET_TEXT")
+                AccessibilityProcessRuntime.emitDiagnostic("INSERT", "Inserted directly via ACTION_SET_TEXT")
                 return@withContext true
             }
 
@@ -214,12 +264,16 @@ class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.
             clip?.setPrimaryClip(ClipData.newPlainText("CrispType", spaced))
             delay(35L)
             if (focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
-                DiagnosticsLog.record("INSERT", "Inserted via ACTION_PASTE")
+                AccessibilityProcessRuntime.emitDiagnostic("INSERT", "Inserted via ACTION_PASTE")
                 return@withContext true
             }
         }
 
-        DiagnosticsLog.record("INSERT", "No editable node accepted direct insert (focused=${focused != null})", isError = true)
+        AccessibilityProcessRuntime.emitDiagnostic(
+            "INSERT",
+            "No editable node accepted direct insert (focused=${focused != null})",
+            isError = true,
+        )
         false
     }
 
@@ -227,22 +281,33 @@ class CrispAccessibilityService : AccessibilityService(), CrispStateCoordinator.
         override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
             super.onStartInput(attribute, restarting)
             val pkg = attribute.packageName
+            if (!pkg.isNullOrBlank() && pkg != packageName && !pkg.contains("inputmethod")) {
+                lastEventPackage = pkg
+            }
             val restricted = BankingAppDetector.isRestrictedPackage(pkg)
             val isPass = BankingAppDetector.isPasswordInput(attribute.inputType)
-            CrispStateCoordinator.updateFocusState(
-                inputFocused = !restricted && !isPass,
-                activePackage = pkg,
-                isPasswordField = isPass,
-                isRestrictedBankingApp = restricted,
+            AccessibilityProcessRuntime.publishFocus(
+                FocusSnapshot(
+                    inputFocused = !restricted && !isPass,
+                    activePackage = pkg,
+                    isPasswordField = isPass,
+                    isRestrictedBankingApp = restricted,
+                )
             )
         }
 
         override fun onFinishInput() {
             super.onFinishInput()
-            CrispStateCoordinator.updateFocusState(
-                inputFocused = false,
-                isPasswordField = false,
+            AccessibilityProcessRuntime.publishFocus(
+                FocusSnapshot(
+                    inputFocused = false,
+                    isPasswordField = false,
+                )
             )
         }
+    }
+
+    companion object {
+        private const val MAX_DFS_DEPTH = 32
     }
 }

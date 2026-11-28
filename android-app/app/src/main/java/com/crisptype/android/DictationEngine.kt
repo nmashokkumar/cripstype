@@ -44,18 +44,20 @@ sealed interface DictationUiState {
 class DictationEngine(
     private val settings: SettingsStore,
     private val scope: CoroutineScope,
+    private val isNetworkAvailable: () -> Boolean = { true },
     private val onDictationCompleted: ((DictationUiState.Done) -> Unit)? = null,
-) {
+) : SpeechCaptureController {
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .connectTimeout(12, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private val _state = MutableStateFlow<DictationUiState>(DictationUiState.Idle)
-    val state: StateFlow<DictationUiState> = _state.asStateFlow()
+    override val state: StateFlow<DictationUiState> = _state.asStateFlow()
 
     private val _waveformBars = MutableStateFlow(List(11) { 0.18f })
-    val waveformBars: StateFlow<List<Float>> = _waveformBars.asStateFlow()
+    override val waveformBars: StateFlow<List<Float>> = _waveformBars.asStateFlow()
 
     private val recording = AtomicBoolean(false)
     private var captureJob: Job? = null
@@ -73,7 +75,13 @@ class DictationEngine(
     private var lastStyleUsed = "standard"
 
     @SuppressLint("MissingPermission")
-    fun start(appPackage: String = "") {
+    override fun start(appPackage: String) {
+        if (!isNetworkAvailable()) {
+            val msg = "No internet connection"
+            DiagnosticsLog.record("ERROR", msg, isError = true)
+            _state.value = DictationUiState.Error(msg)
+            return
+        }
         if (!recording.compareAndSet(false, true)) return
         _state.value = DictationUiState.Listening
         _waveformBars.value = List(11) { 0.22f }
@@ -243,7 +251,7 @@ class DictationEngine(
         }
     }
 
-    fun cancel() {
+    override fun cancel() {
         val wasRecording = recording.getAndSet(false)
         if (!wasRecording && _state.value == DictationUiState.Idle) return
         DiagnosticsLog.record("WS STOP", "Session cancelled by user")
@@ -257,27 +265,29 @@ class DictationEngine(
         _state.value = DictationUiState.Idle
     }
 
-    fun stop() {
+    override fun stop() {
         if (!recording.compareAndSet(true, false)) return
         _state.value = DictationUiState.Transcribing
         runCatching { activeRecorder?.stop() }
+        val sessionSocket = activeSocket
+        val sessionDeferred = finalDeferred
 
         scope.launch(Dispatchers.IO) {
             withTimeoutOrNull(1200L) { captureJob?.join() }
             synchronized(wsLock) {
                 while (true) {
                     val queued = preOpenQueue.poll() ?: break
-                    if (activeSocket?.send(queued) == true) {
+                    if (sessionSocket?.send(queued) == true) {
                         packetsSent++
                         bytesSent += queued.size
                     }
                 }
             }
             DiagnosticsLog.record("WS STOP", "packets=$packetsSent, bytes=$bytesSent")
-            activeSocket?.send(DictationProtocol.buildStopFrame(packetsSent, bytesSent))
+            sessionSocket?.send(DictationProtocol.buildStopFrame(packetsSent, bytesSent))
 
             val result = withTimeoutOrNull(30_000L) {
-                runCatching { finalDeferred?.await() }.getOrElse { err ->
+                runCatching { sessionDeferred?.await() }.getOrElse { err ->
                     _state.value = DictationUiState.Error(err.message ?: "Transcription failed")
                     null
                 }
@@ -302,17 +312,19 @@ class DictationEngine(
                 DiagnosticsLog.record("ERROR", "Transcription timed out (30s)", isError = true)
                 _state.value = DictationUiState.Error("Transcription timed out")
             }
-            activeSocket = null
+            if (activeSocket === sessionSocket) {
+                activeSocket = null
+            }
         }
     }
 
-    fun resetToIdle() {
+    override fun resetToIdle() {
         if (!recording.get()) {
             _state.value = DictationUiState.Idle
         }
     }
 
-    suspend fun checkServerHealth(): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun checkServerHealth(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val base = settings.serverUrl.trim().trimEnd('/')
             val healthUrl = when {

@@ -84,19 +84,26 @@ class CrispOverlayService : LifecycleService() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var settings: SettingsStore
-    private lateinit var engine: DictationEngine
+    private lateinit var engine: SpeechCaptureController
     private var overlayView: ComposeView? = null
     private var overlayLayoutParams: WindowManager.LayoutParams? = null
     private val viewTreeOwner = OverlayViewTreeOwner()
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         viewTreeOwner.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         settings = SettingsStore(applicationContext)
+        CrispStateCoordinator.ensureBridgeBound(applicationContext)
         CrispStateCoordinator.setOverlayEnabled(settings.overlayEnabled)
+        OverlayRecoveryJobService.schedulePeriodic(applicationContext)
 
-        engine = DictationEngine(settings, lifecycleScope) { done ->
+        engine = DictationEngine(
+            settings = settings,
+            scope = lifecycleScope,
+            isNetworkAvailable = { BackgroundPersistenceHelper.isNetworkAvailable(applicationContext) },
+        ) { done ->
             HistoryStore.get(applicationContext).recordDictation(done)
             lifecycleScope.launch {
                 val clip = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
@@ -119,27 +126,40 @@ class CrispOverlayService : LifecycleService() {
         }
 
         ensureNotificationChannel()
-        startOverlayForeground()
+        startOverlayForeground(allowMic = false)
+        if (!settings.overlayEnabled || !Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return
+        }
         attachOverlayOnce()
         observeVisibilityAndEngine()
     }
 
-    private fun startOverlayForeground() {
-        val hasMic = ContextCompat.checkSelfPermission(
+    private fun startOverlayForeground(allowMic: Boolean) {
+        val hasMic = allowMic && ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        val fgsType = if (hasMic) {
+        val preferredType = if (hasMic) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         }
-        runCatching {
+        val ok = runCatching {
             startForeground(
                 NOTIFICATION_ID,
                 buildNotification("CrispType ready"),
-                fgsType,
+                preferredType,
             )
+        }.isSuccess
+        if (!ok && preferredType != ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) {
+            runCatching {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification("CrispType ready"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            }
         }
     }
 
@@ -149,13 +169,31 @@ class CrispOverlayService : LifecycleService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startOverlayForeground()
+        val allowMic = intent?.getBooleanExtra(EXTRA_ALLOW_MIC_FGS, true) ?: true
+        startOverlayForeground(allowMic = allowMic)
+        if (!settings.overlayEnabled || !Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        CrispStateCoordinator.ensureBridgeBound(applicationContext)
+        attachOverlayOnce()
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val shouldPersist = settings.overlayEnabled &&
+            Settings.canDrawOverlays(applicationContext) &&
+            BackgroundPersistenceHelper.isAccessibilityServiceEnabled(applicationContext)
+        if (shouldPersist) {
+            OverlayRecoveryJobService.scheduleImmediateRespawn(applicationContext)
+        }
     }
 
     override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
 
     override fun onDestroy() {
+        isServiceRunning = false
         overlayView?.let { v ->
             runCatching { windowManager.removeView(v) }
         }
@@ -168,8 +206,22 @@ class CrispOverlayService : LifecycleService() {
         if (overlayView != null || !Settings.canDrawOverlays(this)) return
 
         val metrics = resources.displayMetrics
-        val defaultX = metrics.widthPixels - (metrics.density * 74).roundToInt()
-        val defaultY = (metrics.heightPixels * 0.42f).roundToInt()
+        val minX = 0
+        val maxX = (metrics.widthPixels - (metrics.density * 72).roundToInt()).coerceAtLeast(minX)
+        val minY = (metrics.density * 32).roundToInt()
+        val maxY = (metrics.heightPixels - (metrics.density * 110).roundToInt()).coerceAtLeast(minY)
+        val savedX = settings.overlayX
+        val savedY = settings.overlayY
+        val defaultX = if (savedX != SettingsStore.UNSET_COORD) {
+            savedX.coerceIn(minX, maxX)
+        } else {
+            maxX
+        }
+        val defaultY = if (savedY != SettingsStore.UNSET_COORD) {
+            savedY.coerceIn(minY, maxY)
+        } else {
+            (metrics.heightPixels * 0.42f).roundToInt().coerceIn(minY, maxY)
+        }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -210,6 +262,8 @@ class CrispOverlayService : LifecycleService() {
                             }
                             startActivity(openApp)
                         } else {
+                            // Promote to MICROPHONE FGS while overlay UI is actively tapped
+                            startOverlayForeground(allowMic = true)
                             engine.start(vis.activePackage)
                         }
                     },
@@ -217,8 +271,14 @@ class CrispOverlayService : LifecycleService() {
                     onStopAndSend = { engine.stop() },
                     onDrag = { dx, dy ->
                         val p = this@CrispOverlayService.overlayLayoutParams ?: return@CrispFloatingControl
-                        p.x += dx.roundToInt()
-                        p.y += dy.roundToInt()
+                        val dm = resources.displayMetrics
+                        val boundMaxX = (dm.widthPixels - (dm.density * 72).roundToInt()).coerceAtLeast(0)
+                        val boundMinY = (dm.density * 32).roundToInt()
+                        val boundMaxY = (dm.heightPixels - (dm.density * 110).roundToInt()).coerceAtLeast(boundMinY)
+                        p.x = (p.x + dx.roundToInt()).coerceIn(0, boundMaxX)
+                        p.y = (p.y + dy.roundToInt()).coerceIn(boundMinY, boundMaxY)
+                        settings.overlayX = p.x
+                        settings.overlayY = p.y
                         overlayView?.let { v ->
                             runCatching { windowManager.updateViewLayout(v, p) }
                         }
@@ -299,11 +359,18 @@ class CrispOverlayService : LifecycleService() {
         private const val CHANNEL_ID = "crisptype_overlay"
         private const val NOTIFICATION_ID = 4102
         const val ACTION_STOP = "com.crisptype.android.STOP_OVERLAY"
+        private const val EXTRA_ALLOW_MIC_FGS = "allow_mic_fgs"
 
-        fun start(context: Context) {
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
+        fun start(context: Context, allowMicForeground: Boolean = true) {
             if (!Settings.canDrawOverlays(context)) return
-            val intent = Intent(context, CrispOverlayService::class.java)
-            context.startForegroundService(intent)
+            val intent = Intent(context, CrispOverlayService::class.java).apply {
+                putExtra(EXTRA_ALLOW_MIC_FGS, allowMicForeground)
+            }
+            runCatching { context.startForegroundService(intent) }
         }
     }
 }

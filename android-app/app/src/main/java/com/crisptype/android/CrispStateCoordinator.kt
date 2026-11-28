@@ -1,5 +1,6 @@
 package com.crisptype.android
 
+import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,35 +26,62 @@ data class OverlayVisibilityState(
             !isPasswordField
 }
 
+/**
+ * Single main-process state coordinator driving both Compose settings UI and [CrispOverlayService].
+ * Bridges across process boundaries to [AccessibilityBridgeService] running inside `:accessibility`.
+ */
 object CrispStateCoordinator {
     private val _visibility = MutableStateFlow(OverlayVisibilityState())
     val visibility: StateFlow<OverlayVisibilityState> = _visibility.asStateFlow()
 
-    interface TextInserter {
-        suspend fun insertText(text: String): Boolean
+    @Volatile
+    private var localInserterRef: WeakReference<TextInserter>? = null
+
+    private val bridgeClient = AccessibilityBridgeClient(
+        onConnectionChanged = { connected -> setAccessibilityConnected(connected) },
+        onFocusChanged = { snapshot ->
+            updateFocusState(
+                inputFocused = snapshot.inputFocused,
+                keyboardVisible = snapshot.keyboardVisible,
+                activePackage = snapshot.activePackage,
+                isPasswordField = snapshot.isPasswordField,
+                isRestrictedBankingApp = snapshot.isRestrictedBankingApp,
+            )
+        },
+        onDiagnostic = { kind, message, isError ->
+            DiagnosticsLog.record(kind, message, isError)
+        },
+    )
+
+    fun ensureBridgeBound(context: Context) {
+        bridgeClient.ensureBound(context)
     }
 
-    @Volatile
-    private var textInserterRef: WeakReference<TextInserter>? = null
-
     fun registerTextInserter(inserter: TextInserter?) {
-        textInserterRef = inserter?.let { WeakReference(it) }
+        localInserterRef = inserter?.let { WeakReference(it) }
     }
 
     suspend fun insertIntoActiveField(text: String): Boolean {
-        val inserter = textInserterRef?.get()
-        if (inserter == null) {
-            DiagnosticsLog.record("INSERT", "Accessibility service not connected; copied to clipboard", isError = true)
-            return false
+        val local = localInserterRef?.get()
+        if (local != null) {
+            return runCatching { local.insertText(text) }.getOrElse { err ->
+                DiagnosticsLog.record("INSERT", "Insert failed: ${err.message ?: "unknown"}", isError = true)
+                false
+            }
         }
-        return runCatching { inserter.insertText(text) }.getOrElse { err ->
-            DiagnosticsLog.record("INSERT", "Insert failed: ${err.message ?: "unknown"}", isError = true)
+        val inserted = runCatching { bridgeClient.insertText(text) }.getOrElse { err ->
+            DiagnosticsLog.record("INSERT", "IPC insert failed: ${err.message ?: "unknown"}", isError = true)
             false
         }
+        if (!inserted) {
+            DiagnosticsLog.record("INSERT", "Accessibility unavailable or rejected insert; copied to clipboard", isError = false)
+        }
+        return inserted
     }
 
     fun setOverlayEnabled(enabled: Boolean) {
         _visibility.update { it.copy(overlayEnabled = enabled) }
+        bridgeClient.syncOverlayPreference(enabled)
     }
 
     fun setAccessibilityConnected(connected: Boolean) {
