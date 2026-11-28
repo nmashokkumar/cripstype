@@ -172,7 +172,73 @@ Bridging understood the category of prog as fitness and once it did, it understo
 - **4:00 (1 minute remaining):** Subtle warning notification/pill cue + gentle vibration.
 - **5:00 (300s limit reached):** Automatically stops recording, runs transcription + auto-paste (never discards the 5 minutes of speech!), vibrates, shows `"Session ended, 5-minute limit reached"` toast/banner and system notification `"Session ended · Flow/CrispType supports up to 5 minutes per session"`.
 
-### 4. Style Presets Reference (From Wispr Flow Screenshots)
+## 4. Style Presets Reference (From Wispr Flow Screenshots)
 - **Personal:** `Formal.` (Caps + Punctuation), `Casual` (Caps + Less punctuation), `very casual` (No caps + No punctuation)
 - **Work / Email / Other:** `Formal.` (Caps + Punctuation), `Casual` (Caps + Less punctuation), `Excited!` (Caps + Exclamation marks)
+
+---
+
+## Benchmark Sample 4: "Slides, Design Systems & Outskill" + 4-Minute Warning UI
+
+### 4-Minute Warning Banner (`media_1795845042773_fc28550d.png`)
+- At **4:00 elapsed**, Wispr Flow shows a floating bottom pill:
+  > `[Icon] 1 minute left before you reach the 5-minute limit.`
+- Accompanied by a subtle tactile vibration.
+
+### Wispr Flow Output (10 structured paragraphs):
+```text
+Open artifacts again and I can convert this into a slide. I can click on the slides button right here and this box opens up. I can paste the URL and I can say, "Make it into." Let's just use my voice: "Can you please make this into a 10-slide presentation with minimal design and beautiful colors so that I can do a presentation on this topic, or my friends, or how I write my LinkedIn post? I don't know."
+
+I can write just a slide like this and click on the send button. AI will literally start working on slides. AI can literally start working on slides.
+
+I did this some time back. I gave this article, "The Last Job Description by the Future of AI Is Orchestrating." I went inside Claude and I gave the research: "Convert this into a presentation." It worked for a bunch of time and look at the presentation it made. Isn't this incredible? AI is your teammate. It is your teammate.
+
+If I don't like this graph, I can click on this button, select this, and I say, "Change the graph inside of a presentation as well." It will start working and it will change the graph for me as well.
+
+AI is not only creating great presentations for me, it's not only researching but I'm able to treat it like my coworker to get stuff done. Somebody is like, "Vaibhav, can we do more advanced things?" "Okay let me tell you one more advanced thing. How many of you guys saw this deck?" They were like, "Okay this deck is beautiful. There is no two ways around it."
+
+I work in a company and in my company they basically say all the presentations should be in the style of the company. How many of you guys have that problem? Drop me in the chat. You want the presentation to be done but in the style of your company, it should be like the company.
+
+Look at that, guys. The graph was just changed because I asked it to change the graph and here comes a reply: it swapped it with a different slide but this is not good enough. You want this in your own design style.
+
+Well you know what? I can teach you. I can teach AI to design like my company. I can teach AI to become my company designer or the company that you work for. How do I do that?
+
+If you want AI to learn how your company designs, what the style is, what the logos are, and everything around it, you just go to Claude again, click on this Add button, and then there is something called Design System. I already have a bunch of design systems that you can see. I created them for Fresh, DoorDash, Loda, Mighty, Outscale, Paperboat, and a bunch of other companies. You can create for your own company as well by clicking on New Design System using Claude. That's it. You go to Design System, New Design System using Claude.
+
+Once you do this, this new pop-up opens up. Here all you can do is I can just say outscale.com and I can say, "Hey I've shared the website of my company. I want you to go through that company website, understand how the design of the website is, and based on that, create a design system for me."
+
+So that next time I ask you to do any task, like a presentation, tech document, or a dashboard, you can do it in the style of my company, which is outskill.com. That's it guys. That's the prompt that I have to give. Click on the Send button. AI will get to work and literally learn how to build your own design system. I did that right here and because I 
+```
+
+### CrispType Output:
+```text
+I can convert this into a slide. I can click on the slides button right here and this box opens up. I can paste the URL and say make it into, let's just use my voice. Can you please make this into a text live presentation with minimal design and beautiful colors so that I can do a presentation on this topic to all my friends about how I write my LinkedIn post? I don't know. I can write just a slide this and click on the send button. And AI will literally start working on slides. And AI can literally start working on slides. Sometime back, I did this. I gave this article and the last job description on why the future of AI is orchestrating. I went inside Slot and said, "I gave the research, convert this into a presentation." It worked for a while, and look at the presentation it made. Isn't this incredible? AI is your teammate. And if I don't this graph, I can click on this button, select this, and say change the graph. Inside of a presentation as well. And what? It will start working and it will change the graph for me as well. So AI is not only great for presentations for me, it's not only for researching, but I'm able to treat it. my coworker to get things done. Somebody is, Weba, can we do more advanced things? Okay, let me tell you one more advanced thing. How many of you guys saw this deck and they were, okay, this deck is beautiful? There is no two ways around it. But what? I work in a company. In my company, they basically say that all the presentations should be in the style of the company. How many of you guys have that problem? How many of you guys have that problem? Drop a me in the chat. You want the presentation to be done? But in the style of your company, it should be the company. Look at that guys. The graph was just changed. Because I asked it to change the graph, here comes a reply. It swapped it with a different slide. But this is not good enough. You want this in your own design style. Well, what? I can teach you. I can teach AI to design my company. Can teach AI to become my company designer or the company that you work for. How do I do that? Well, if you want AI to learn how your company designs, what are the style, what are the logos and everything around it, you just go back to Cloth again, click on this add button. And then there is something called a design system. I already have a bunch of design systems that you can see. I created them for DoorDash, Loda, Multi, Outskill, Paperboard, and a bunch of other companies. You can create your own design system for your company by clicking on new design system. Using cloud that's it you go to design system new design system using cloud once you do this new pop-up opens up here all you can do is i can just say outskill.com and i can say Hey, I've shared the website of my company. I want you to go through that company website, understand how the design is, and based on that, create a design system for me so that next time I ask you to do any task a presentation. Outskill.com, you can do it in the style of our company, which is Outskill.com. That's it guys. That's a prompt that I have to give. Click on the send button. what? AI will get to work and literally learn how to build your own design system. And what? I did that right here. Bit by design system. Next time, when I asked it to build a presentation, KI worked.
+```
+
+---
+
+## Major Root-Cause Discovery Across All 4 Samples: `FILLER_REGEX` Over-Deletion!
+
+Inspection of `refiner.py` explains **two of the most recurring bugs** across Samples 1–4:
+```python
+FILLER_REGEX = re.compile(r"\b(um+|uh+|er+|ah+|like|you know|i mean)\b", re.IGNORECASE)
+```
+Because `clean_post_llm_text()` runs `FILLER_REGEX.sub("", text)` **after** the LLM returns:
+1. **Real English `"like"` is blindly deleted everywhere:**
+   - *"write **like** me"* → *"write me"*
+   - *"if I don't **like** this graph"* → *"if I don't this graph"*
+   - *"treat it **like** my coworker"* → *"treat it. my coworker"*
+   - *"answer **like** a top fitness expert"* → *"answer a top fitness expert"*
+   - *"talk to a doctor"* / *"skills **like** that"* → *"skills that"*
+   - *"any task, **like** a presentation"* → *"any task a presentation"*
+2. **`"you know"` inside `"You know what?"` is blindly deleted**, leaving broken fragments:
+   - *"You know what?"* → *"what?"* / *"And what?"* / *"Well, what?"*
+
+**Fix (for tuning pass):** Restrict `FILLER_REGEX` post-LLM stripping ONLY to pure hesitation sounds (`um+`, `uh+`, `er+`, `ah+`), and let the LLM contextually remove true filler `"like"` / `"you know"` **without** deleting meaningful uses!
+
+### Additional Patterns in Sample 4
+- **Clause-level unpunctuated run-on:** `"Using cloud that's it you go to design system new design system using cloud once you do this new pop-up opens up here all you can do is i can just say outskill.com..."` (a clause bypassed or hit LLM fallback without punctuation/capitalization).
+- **Duplicate consecutive sentence:** `"How many of you guys have that problem? How many of you guys have that problem?"`
+- **Brand/ASR substitutions:** `"Claude"` → `Slot` / `Cloth` / `cloud`, `"Vaibhav"` → `Weba`, `"AI"` → `KI`, `"10-slide"` → `text live`.
+
 
