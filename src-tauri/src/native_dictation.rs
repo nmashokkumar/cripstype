@@ -609,10 +609,60 @@ fn run_dictation_session() {
             .send(Message::Text(handshake.to_string()))
             .map_err(|_| "Failed to send WebSocket handshake.".to_string())?;
 
+        // Helper to set non-blocking mode on the underlying TCP stream so we can drain
+        // intermediate server messages (such as {"status": "clause", ...}) during dictation
+        // without blocking audio packet streaming.
+        fn set_ws_nonblocking(socket: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, nonblocking: bool) {
+            match socket.get_mut() {
+                tungstenite::stream::MaybeTlsStream::Plain(s) => {
+                    let _ = s.set_nonblocking(nonblocking);
+                }
+                tungstenite::stream::MaybeTlsStream::NativeTls(s) => {
+                    let _ = s.get_mut().set_nonblocking(nonblocking);
+                }
+                _ => {}
+            }
+        }
+
+        // Set non-blocking mode for the active recording phase
+        set_ws_nonblocking(&mut socket, true);
+
+        // Helper to drain any pending incoming WebSocket frames from the server
+        let drain_incoming = |sock: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>| -> Result<Option<FinalTranscriptResult>, String> {
+            loop {
+                match sock.read() {
+                    Ok(Message::Text(txt)) => {
+                        if let Ok(Some(res)) = extract_final_transcript(&txt) {
+                            return Ok(Some(res));
+                        }
+                    }
+                    Ok(Message::Close(_)) => {
+                        return Err("WebSocket closed unexpectedly by server.".to_string());
+                    }
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        break;
+                    }
+                    Err(e) => {
+                        return Err(format!("WebSocket read error: {}", e));
+                    }
+                }
+            }
+            Ok(None)
+        };
+
         while let Ok(ev) = rx.recv() {
+            // Drain any pending server messages (clauses, keepalives, or early finals)
+            if let Some(res) = drain_incoming(&mut socket)? {
+                let _ = socket.close(None);
+                return Ok(Some(res));
+            }
+
             match ev {
                 WsEvent::Packet(data) => {
                     if let Err(send_err) = socket.send(Message::Binary(data)) {
+                        // Restore blocking to attempt to read any final error message
+                        set_ws_nonblocking(&mut socket, false);
                         while let Ok(msg) = socket.read() {
                             if let Message::Text(txt) = msg {
                                 if let Err(server_err) = extract_final_transcript(&txt) {
@@ -630,6 +680,9 @@ fn run_dictation_session() {
                 }
             }
         }
+
+        // Dictation recording stopped; restore blocking mode to wait for final transcript
+        set_ws_nonblocking(&mut socket, false);
 
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
