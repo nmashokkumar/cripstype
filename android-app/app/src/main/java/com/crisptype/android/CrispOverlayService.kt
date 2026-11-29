@@ -10,6 +10,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.VibratorManager
@@ -39,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -75,11 +80,16 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Persistent foreground host that pre-attaches a single ComposeView overlay once via WindowManager
@@ -93,7 +103,31 @@ class CrispOverlayService : LifecycleService() {
     private var overlayView: ComposeView? = null
     private var overlayLayoutParams: WindowManager.LayoutParams? = null
     private var warningBannerView: ComposeView? = null
+    private var snoozeTargetView: ComposeView? = null
     private val viewTreeOwner = OverlayViewTreeOwner()
+
+    private val snoozeUntilMsFlow = MutableStateFlow(0L)
+    private val overlayBannerMessage = MutableStateFlow<String?>(null)
+    private val isDraggingIdleFlow = MutableStateFlow(false)
+    private val isHoveringSnoozeFlow = MutableStateFlow(false)
+    private var preDragX = 0
+    private var preDragY = 0
+    private var bannerJob: Job? = null
+    private var snoozeTimerJob: Job? = null
+    private var sensorManager: SensorManager? = null
+    private var shakeRegistered = false
+    private val shakeDetector = SnoozeShakeDetector()
+
+    private val shakeListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val e = event ?: return
+            if (e.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+            if (shakeDetector.onSample(e.values[0], e.values[1], e.values[2], System.currentTimeMillis())) {
+                unsnooze(showBanner = true)
+            }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     private fun triggerHaptic(heavy: Boolean = false) {
         runCatching {
@@ -110,7 +144,15 @@ class CrispOverlayService : LifecycleService() {
         isServiceRunning = true
         viewTreeOwner.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        sensorManager = getSystemService(SENSOR_SERVICE) as? SensorManager
         settings = SettingsStore(applicationContext)
+        val savedSnooze = settings.snoozeUntilMs
+        if (savedSnooze > System.currentTimeMillis()) {
+            snoozeUntilMsFlow.value = savedSnooze
+            scheduleAutoUnsnooze(savedSnooze)
+        } else if (savedSnooze != 0L) {
+            settings.snoozeUntilMs = 0L
+        }
         CrispStateCoordinator.ensureBridgeBound(applicationContext)
         CrispStateCoordinator.setOverlayEnabled(settings.overlayEnabled)
         OverlayRecoveryJobService.schedulePeriodic(applicationContext)
@@ -200,6 +242,10 @@ class CrispOverlayService : LifecycleService() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_UNSNOOZE) {
+            unsnooze(showBanner = true)
+            return START_STICKY
+        }
         val allowMic = intent?.getBooleanExtra(EXTRA_ALLOW_MIC_FGS, true) ?: true
         startOverlayForeground(allowMic = allowMic)
         if (!settings.overlayEnabled || !Settings.canDrawOverlays(this)) {
@@ -225,6 +271,9 @@ class CrispOverlayService : LifecycleService() {
 
     override fun onDestroy() {
         isServiceRunning = false
+        setShakeListenerActive(false)
+        snoozeTimerJob?.cancel()
+        bannerJob?.cancel()
         overlayView?.let { v ->
             runCatching { windowManager.removeView(v) }
         }
@@ -233,8 +282,76 @@ class CrispOverlayService : LifecycleService() {
             runCatching { windowManager.removeView(w) }
         }
         warningBannerView = null
+        snoozeTargetView?.let { s ->
+            runCatching { windowManager.removeView(s) }
+        }
+        snoozeTargetView = null
         viewTreeOwner.onDestroy()
         super.onDestroy()
+    }
+
+    private fun showOverlayBanner(message: String, durationMs: Long = 3500L) {
+        bannerJob?.cancel()
+        overlayBannerMessage.value = message
+        bannerJob = lifecycleScope.launch {
+            delay(durationMs)
+            overlayBannerMessage.value = null
+        }
+    }
+
+    private fun activateSnooze(durationMs: Long = SNOOZE_DURATION_MS) {
+        val until = System.currentTimeMillis() + durationMs
+        settings.snoozeUntilMs = until
+        snoozeUntilMsFlow.value = until
+        scheduleAutoUnsnooze(until)
+        updateNotificationForSnooze(snoozed = true)
+        showOverlayBanner("CrispType is snoozed for 10 min.\nShake your phone to bring it back.", 4500L)
+    }
+
+    private fun unsnooze(showBanner: Boolean) {
+        snoozeTimerJob?.cancel()
+        if (snoozeUntilMsFlow.value == 0L && settings.snoozeUntilMs == 0L) return
+        settings.snoozeUntilMs = 0L
+        snoozeUntilMsFlow.value = 0L
+        setShakeListenerActive(false)
+        updateNotificationForSnooze(snoozed = false)
+        if (showBanner) {
+            triggerHaptic(heavy = false)
+            showOverlayBanner("CrispType is back!", 3000L)
+        }
+    }
+
+    private fun scheduleAutoUnsnooze(untilMs: Long) {
+        snoozeTimerJob?.cancel()
+        val remaining = (untilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        snoozeTimerJob = lifecycleScope.launch {
+            delay(remaining)
+            unsnooze(showBanner = CrispStateCoordinator.visibility.value.keyboardVisible)
+        }
+    }
+
+    private fun setShakeListenerActive(active: Boolean) {
+        if (active == shakeRegistered) return
+        val sm = sensorManager ?: return
+        if (active) {
+            val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+            shakeDetector.reset()
+            sm.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_UI)
+            shakeRegistered = true
+        } else {
+            sm.unregisterListener(shakeListener)
+            shakeRegistered = false
+        }
+    }
+
+    private fun updateNotificationForSnooze(snoozed: Boolean) {
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        val text = if (snoozed) {
+            "CrispType is snoozed • Tap to bring back"
+        } else {
+            "Ready · tap floating icon to dictate"
+        }
+        mgr.notify(NOTIFICATION_ID, buildNotification(text, snoozed = snoozed))
     }
 
     private fun attachOverlayOnce() {
@@ -311,18 +428,59 @@ class CrispOverlayService : LifecycleService() {
                         triggerHaptic(heavy = true)
                         engine.stop()
                     },
+                    onDragStart = {
+                        if (engine.state.value is DictationUiState.Idle) {
+                            val p = this@CrispOverlayService.overlayLayoutParams
+                            if (p != null) {
+                                preDragX = p.x
+                                preDragY = p.y
+                            }
+                            isDraggingIdleFlow.value = true
+                            isHoveringSnoozeFlow.value = false
+                        }
+                    },
                     onDrag = { dx, dy ->
                         val p = this@CrispOverlayService.overlayLayoutParams ?: return@CrispFloatingControl
                         val dm = resources.displayMetrics
                         val boundMaxX = (dm.widthPixels - (dm.density * 72).roundToInt()).coerceAtLeast(0)
                         val boundMinY = (dm.density * 32).roundToInt()
-                        val boundMaxY = (dm.heightPixels - (dm.density * 110).roundToInt()).coerceAtLeast(boundMinY)
+                        val boundMaxY = (dm.heightPixels - (dm.density * 40).roundToInt()).coerceAtLeast(boundMinY)
                         p.x = (p.x + dx.roundToInt()).coerceIn(0, boundMaxX)
                         p.y = (p.y + dy.roundToInt()).coerceIn(boundMinY, boundMaxY)
                         settings.overlayX = p.x
                         settings.overlayY = p.y
                         overlayView?.let { v ->
                             runCatching { windowManager.updateViewLayout(v, p) }
+                        }
+                        if (isDraggingIdleFlow.value) {
+                            val centerX = p.x + dm.density * 31f
+                            val centerY = p.y + dm.density * 31f
+                            val targetX = dm.widthPixels / 2f
+                            val targetY = dm.heightPixels - dm.density * 92f
+                            val hovering = hypot((centerX - targetX).toDouble(), (centerY - targetY).toDouble()) <= dm.density * 58f
+                            if (hovering != isHoveringSnoozeFlow.value) {
+                                isHoveringSnoozeFlow.value = hovering
+                                if (hovering) triggerHaptic(heavy = false)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val droppedOnSnooze = isDraggingIdleFlow.value && isHoveringSnoozeFlow.value
+                        isDraggingIdleFlow.value = false
+                        isHoveringSnoozeFlow.value = false
+                        if (droppedOnSnooze) {
+                            val p = this@CrispOverlayService.overlayLayoutParams
+                            if (p != null) {
+                                p.x = preDragX
+                                p.y = preDragY
+                                settings.overlayX = preDragX
+                                settings.overlayY = preDragY
+                                overlayView?.let { v ->
+                                    runCatching { windowManager.updateViewLayout(v, p) }
+                                }
+                            }
+                            triggerHaptic(heavy = true)
+                            activateSnooze()
                         }
                     },
                 )
@@ -352,26 +510,57 @@ class CrispOverlayService : LifecycleService() {
             setViewTreeViewModelStoreOwner(viewTreeOwner)
             setViewTreeSavedStateRegistryOwner(viewTreeOwner)
             setContent {
-                val msg by engine.warningMessage.collectAsState()
-                if (!msg.isNullOrBlank()) {
-                    SessionWarningPill(message = msg!!)
+                val warnMsg by engine.warningMessage.collectAsState()
+                val bannerMsg by overlayBannerMessage.collectAsState()
+                val activeMsg = bannerMsg ?: warnMsg
+                if (!activeMsg.isNullOrBlank()) {
+                    SessionWarningPill(message = activeMsg)
                 }
             }
         }
         warningBannerView = warnView
         runCatching { windowManager.addView(warnView, warnParams) }
+
+        val snoozeParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = (metrics.density * 64).roundToInt()
+        }
+        val snoozeView = ComposeView(this).apply {
+            visibility = View.GONE
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setViewTreeLifecycleOwner(viewTreeOwner)
+            setViewTreeViewModelStoreOwner(viewTreeOwner)
+            setViewTreeSavedStateRegistryOwner(viewTreeOwner)
+            setContent {
+                val hovering by isHoveringSnoozeFlow.collectAsState()
+                SnoozeDropTarget(hovering = hovering)
+            }
+        }
+        snoozeTargetView = snoozeView
+        runCatching { windowManager.addView(snoozeView, snoozeParams) }
     }
 
     private fun observeVisibilityAndEngine() {
         lifecycleScope.launch {
-            combine(CrispStateCoordinator.visibility, engine.state) { vis, eng ->
-                vis to eng
-            }.collectLatest { (vis, eng) ->
+            combine(CrispStateCoordinator.visibility, engine.state, snoozeUntilMsFlow) { vis, eng, snoozeUntil ->
+                Triple(vis, eng, snoozeUntil)
+            }.collectLatest { (vis, eng, snoozeUntil) ->
                 val v = overlayView ?: return@collectLatest
                 val p = overlayLayoutParams ?: return@collectLatest
 
+                val isSnoozed = snoozeUntil > System.currentTimeMillis()
+                setShakeListenerActive(isSnoozed && vis.keyboardVisible && !vis.isRestrictedBankingApp)
+
                 val keepVisibleForStatus = eng !is DictationUiState.Idle && !vis.isRestrictedBankingApp
-                val visibleNow = vis.shouldShowBubble || keepVisibleForStatus
+                val visibleNow = (vis.shouldShowBubble && !isSnoozed) || keepVisibleForStatus
 
                 val targetVis = if (visibleNow) View.VISIBLE else View.GONE
                 val desiredFlags = if (visibleNow) {
@@ -399,11 +588,23 @@ class CrispOverlayService : LifecycleService() {
         }
 
         lifecycleScope.launch {
-            engine.warningMessage.collectLatest { msg ->
+            combine(engine.warningMessage, overlayBannerMessage) { warn, banner ->
+                banner ?: warn
+            }.collectLatest { msg ->
                 val w = warningBannerView ?: return@collectLatest
                 val target = if (!msg.isNullOrBlank()) View.VISIBLE else View.GONE
                 if (w.visibility != target) {
                     w.visibility = target
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            isDraggingIdleFlow.collectLatest { dragging ->
+                val s = snoozeTargetView ?: return@collectLatest
+                val target = if (dragging) View.VISIBLE else View.GONE
+                if (s.visibility != target) {
+                    s.visibility = target
                 }
             }
         }
@@ -419,18 +620,27 @@ class CrispOverlayService : LifecycleService() {
         mgr.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(text: String): Notification {
-        val openAppIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
+    private fun buildNotification(text: String, snoozed: Boolean = false): Notification {
+        val contentIntent = if (snoozed) {
+            PendingIntent.getService(
+                this,
+                1,
+                Intent(this, CrispOverlayService::class.java).apply { action = ACTION_UNSNOOZE },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        } else {
+            PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("CrispType")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentIntent(openAppIntent)
+            .setContentIntent(contentIntent)
             .setOngoing(true)
             .build()
     }
@@ -438,7 +648,9 @@ class CrispOverlayService : LifecycleService() {
     companion object {
         private const val CHANNEL_ID = "crisptype_overlay"
         private const val NOTIFICATION_ID = 4102
+        private const val SNOOZE_DURATION_MS = 10 * 60_000L
         const val ACTION_STOP = "com.crisptype.android.STOP_OVERLAY"
+        const val ACTION_UNSNOOZE = "com.crisptype.android.UNSNOOZE_OVERLAY"
         private const val EXTRA_ALLOW_MIC_FGS = "allow_mic_fgs"
 
         @Volatile
@@ -462,7 +674,9 @@ private fun CrispFloatingControl(
     onStart: () -> Unit,
     onCancel: () -> Unit,
     onStopAndSend: () -> Unit,
+    onDragStart: () -> Unit = {},
     onDrag: (Float, Float) -> Unit,
+    onDragEnd: () -> Unit = {},
 ) {
     val hostView = LocalView.current
     val surfaceWarm = Color(0xFFF6F1EE)
@@ -473,7 +687,11 @@ private fun CrispFloatingControl(
     val dragModifier = Modifier
         .padding(10.dp) // Margin inside WRAP_CONTENT window so soft elevation shadows never clip
         .pointerInput(Unit) {
-            detectDragGestures { change, dragAmount ->
+            detectDragGestures(
+                onDragStart = { onDragStart() },
+                onDragEnd = { onDragEnd() },
+                onDragCancel = { onDragEnd() },
+            ) { change, dragAmount ->
                 change.consume()
                 onDrag(dragAmount.x, dragAmount.y)
             }
@@ -724,5 +942,61 @@ private class OverlayViewTreeOwner : SavedStateRegistryOwner, ViewModelStoreOwne
     fun onDestroy() {
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         store.clear()
+    }
+}
+
+@Composable
+private fun SnoozeDropTarget(hovering: Boolean) {
+    val sizeDp by animateDpAsState(
+        targetValue = if (hovering) 66.dp else 56.dp,
+        animationSpec = tween(durationMillis = 140),
+        label = "snoozeTargetSize",
+    )
+    Box(
+        modifier = Modifier
+            .padding(12.dp)
+            .size(sizeDp)
+            .clip(CircleShape)
+            .background(if (hovering) Color(0xE67C4DDB) else Color(0xCC181818))
+            .border(2.dp, Color.White.copy(alpha = if (hovering) 1f else 0.85f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Snooze,
+            contentDescription = "Snooze for 10 min",
+            tint = Color.White,
+            modifier = Modifier.size(if (hovering) 28.dp else 24.dp),
+        )
+    }
+}
+
+internal class SnoozeShakeDetector(
+    private val deltaThresholdMs2: Float = 11.8f,
+    private val windowMs: Long = 700L,
+    private val cooldownMs: Long = 1500L,
+) {
+    private var firstPeakMs = 0L
+    private var lastTriggerMs = -10_000L
+
+    fun reset() {
+        firstPeakMs = 0L
+    }
+
+    fun onSample(x: Float, y: Float, z: Float, nowMs: Long): Boolean {
+        if (nowMs - lastTriggerMs < cooldownMs) return false
+        val mag = sqrt(x * x + y * y + z * z)
+        val delta = abs(mag - 9.81f)
+        if (delta < deltaThresholdMs2) return false
+
+        if (firstPeakMs == 0L || nowMs - firstPeakMs > windowMs) {
+            firstPeakMs = nowMs
+            return false
+        }
+        if (nowMs - firstPeakMs >= 120L) {
+            firstPeakMs = 0L
+            lastTriggerMs = nowMs
+            return true
+        }
+        return false
     }
 }

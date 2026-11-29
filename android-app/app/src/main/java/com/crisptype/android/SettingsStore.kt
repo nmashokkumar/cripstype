@@ -50,6 +50,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_OVERLAY_Y, UNSET_COORD)
         set(value) = prefs.edit().putInt(KEY_OVERLAY_Y, value).apply()
 
+    var snoozeUntilMs: Long
+        get() = prefs.getLong(KEY_SNOOZE_UNTIL_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_SNOOZE_UNTIL_MS, value).apply()
+
     fun getStyleForCategory(category: String): String {
         val key = "style_$category"
         val default = when (category) {
@@ -125,6 +129,7 @@ class SettingsStore(context: Context) {
         private const val KEY_PASTE_MODE = "paste_mode"
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
+        private const val KEY_SNOOZE_UNTIL_MS = "snooze_until_ms"
         private const val KEY_DICTIONARY = "custom_dictionary"
         private const val KEY_DICT_SERVER_CLEANUP_V2 = "dict_server_cleanup_v2"
         const val UNSET_COORD = Int.MIN_VALUE
