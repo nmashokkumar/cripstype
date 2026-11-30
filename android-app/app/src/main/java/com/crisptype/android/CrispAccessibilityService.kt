@@ -112,7 +112,8 @@ class CrispAccessibilityService : AccessibilityService(), TextInserter {
             topAppPackage = lastEventPackage
         }
 
-        val restricted = BankingAppDetector.isRestrictedPackage(topAppPackage)
+        // Any FLAG_SECURE (null-root) application window is treated as sensitive regardless of package name.
+        val restricted = sawSecureOrNullRootApp || BankingAppDetector.isRestrictedPackage(topAppPackage)
         AccessibilityProcessRuntime.publishFocus(
             FocusSnapshot(
                 keyboardVisible = hasIme,

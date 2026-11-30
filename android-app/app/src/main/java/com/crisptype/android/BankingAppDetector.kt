@@ -62,6 +62,23 @@ object BankingAppDetector {
         "bitwarden",
         "dashlane",
         "lastpass",
+        "npci",
+        "razorpay",
+        "cashfree",
+        "payu",
+        "applock",
+        "app.lock",
+        "vault",
+        "locker",
+        "biometric",
+        "credential",
+        "upi",
+        "wallet",
+        "fintech",
+        "zerodha",
+        "groww",
+        "upstox",
+        "angelone",
     )
 
     fun isRestrictedPackage(packageName: String?): Boolean {
