@@ -5,8 +5,111 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
 
+// ─── Durations ───────────────────────────────────────────────────────────────
+const MAX_DICTATION_SECS: u64 = 300; // 5 minutes hard cutoff
+const WARNING_SECS: u64 = 240;       // 4-minute warning
+const PING_INTERVAL_SECS: u64 = 15;  // WebSocket ping to keep tunnel alive
+
 static IS_DICTATING: AtomicBool = AtomicBool::new(false);
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+// ─── Sound Synthesis ─────────────────────────────────────────────────────────
+//
+// Synthesises a WAV file in memory from a list of (frequency_hz, duration_ms) ding
+// tones separated by a short silent gap, then plays it non-blocking via `paplay`,
+// `aplay`, or `pw-play` (whichever is available).  All sounds are soft sine waves
+// (40% peak amplitude, 10 ms linear fade-in/out) — not jarring or intrusive.
+//
+// Sound events:
+//   toggle_on   → single ding  440 Hz 80 ms
+//   toggle_off  → single ding  370 Hz 80 ms
+//   warning     → double ding  440+440 Hz 100 ms, 60 ms gap
+//   auto_stop   → triple ding  440+370+330 Hz 80 ms, 60 ms gap
+
+fn build_ding_wav(tones: &[(u32, u32)]) -> Vec<u8> {
+    // tones: slice of (frequency_hz, duration_ms) pairs
+    // Returns a complete WAV (16-bit LE, mono, 22050 Hz) ready to pipe to aplay.
+    const SAMPLE_RATE: u32 = 22050;
+    const PEAK: f32 = 0.40;
+    const FADE_MS: u32 = 10;
+    const GAP_MS: u32 = 60;
+
+    let gap_samples = (SAMPLE_RATE * GAP_MS / 1000) as usize;
+
+    let mut pcm: Vec<i16> = Vec::new();
+
+    for (i, &(freq, dur_ms)) in tones.iter().enumerate() {
+        if i > 0 {
+            // silent gap between dings
+            pcm.extend(std::iter::repeat(0i16).take(gap_samples));
+        }
+        let n = (SAMPLE_RATE * dur_ms / 1000) as usize;
+        let fade_n = (SAMPLE_RATE * FADE_MS / 1000) as usize;
+        for s in 0..n {
+            let t = s as f32 / SAMPLE_RATE as f32;
+            let mut sample = (2.0 * std::f32::consts::PI * freq as f32 * t).sin() * PEAK;
+            // fade-in
+            if s < fade_n {
+                sample *= s as f32 / fade_n as f32;
+            }
+            // fade-out
+            if s >= n.saturating_sub(fade_n) {
+                sample *= (n - s) as f32 / fade_n as f32;
+            }
+            pcm.push((sample * 32767.0) as i16);
+        }
+    }
+
+    // Encode as WAV
+    let pcm_bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+    encode_wav_from_pcm(&pcm_bytes, SAMPLE_RATE, 1, 16)
+}
+
+fn play_sound_async(tones: &[(u32, u32)]) {
+    let wav = build_ding_wav(tones);
+    // Try paplay (PulseAudio/PipeWire) first, then aplay (ALSA), then pw-play.
+    // We pipe the WAV bytes to stdin and run detached so we never block.
+    std::thread::spawn(move || {
+        let players: &[(&str, &[&str])] = &[
+            ("paplay", &["--raw", "--rate=22050", "--channels=1", "--format=s16le"]),
+            ("aplay",  &["-q", "-f", "S16_LE", "-r", "22050", "-c", "1", "-t", "raw"]),
+            ("pw-play",&["--rate=22050", "--channels=1", "--format=s16", "-"]),
+        ];
+        for (cmd, args) in players {
+            let mut args_vec: Vec<&str> = args.to_vec();
+            // paplay and aplay read from stdin when '-' or no filename given; pw-play uses '-'
+            if *cmd == "paplay" {
+                args_vec.push("-"); // read from stdin
+            } else if *cmd == "aplay" {
+                // aplay reads from stdin by default when '-' appended
+                args_vec.push("-");
+            }
+            let result = Command::new(cmd)
+                .args(&args_vec)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            if let Ok(mut child) = result {
+                if let Some(stdin) = child.stdin.take() {
+                    use std::io::Write;
+                    let mut s = stdin;
+                    let _ = s.write_all(&wav);
+                    drop(s);
+                }
+                let _ = child.wait();
+                return;
+            }
+        }
+        // No audio player found — silently ignore (don't crash dictation)
+    });
+}
+
+fn sound_toggle_on()  { play_sound_async(&[(440, 80)]); }
+fn sound_toggle_off() { play_sound_async(&[(370, 80)]); }
+fn sound_warning()    { play_sound_async(&[(440, 100), (440, 100)]); }
+fn sound_auto_stop()  { play_sound_async(&[(440, 80), (370, 80), (330, 100)]); }
+fn sound_done()       { play_sound_async(&[(440, 80)]); }
 
 /// Derives the WebSocket transcription endpoint from a base HTTP/HTTPS/WS URL.
 pub fn derive_ws_url(base_url: &str) -> Result<String, String> {
@@ -502,6 +605,7 @@ pub fn stop() {
 
 pub fn toggle() {
     if IS_DICTATING.load(Ordering::SeqCst) {
+        sound_toggle_off();
         STOP_REQUESTED.store(true, Ordering::SeqCst);
         return;
     }
@@ -513,6 +617,7 @@ pub fn toggle() {
         return;
     }
     STOP_REQUESTED.store(false, Ordering::SeqCst);
+    sound_toggle_on();
 
     std::thread::spawn(move || {
         run_dictation_session();
@@ -586,7 +691,7 @@ fn run_dictation_session() {
 
     enum WsEvent {
         Packet(Vec<u8>),
-        Stop { packets: usize, bytes: usize },
+        Stop,
     }
     let (tx, rx) = std::sync::mpsc::channel::<WsEvent>();
     let active_info = crate::get_active_app();
@@ -605,85 +710,84 @@ fn run_dictation_session() {
     let ws_handle = std::thread::spawn(move || -> Result<Option<FinalTranscriptResult>, String> {
         let (mut socket, _) =
             tungstenite::connect(&ws_url).map_err(|e| format!("Server connection failed: {}", e))?;
+
+        // ── Enable TCP keepalive so the instabox.sh (or any SSH) tunnel never
+        //    silently drops the connection due to idle-TCP timeouts (~30-40s).
+        //    We use the socket2 crate to set SO_KEEPALIVE + keepalive intervals.
+        //    Unix-only: AsRawFd is not available on Windows.
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = match socket.get_ref() {
+                tungstenite::stream::MaybeTlsStream::Plain(s) => Some(s.as_raw_fd()),
+                tungstenite::stream::MaybeTlsStream::NativeTls(s) => Some(s.get_ref().as_raw_fd()),
+                _ => None,
+            };
+            if let Some(raw_fd) = fd {
+                // SAFETY: we own this fd for the lifetime of this function.
+                // ManuallyDrop ensures socket2 never closes the fd when it drops.
+                use std::os::fd::FromRawFd;
+                let sock = std::mem::ManuallyDrop::new(unsafe {
+                    socket2::Socket::from_raw_fd(raw_fd)
+                });
+                let _ = sock.set_keepalive(true);
+                // keepalive probe after 10s idle, then every 5s, drop after 3 missed probes
+                let _ = sock.set_tcp_keepalive(
+                    &socket2::TcpKeepalive::new()
+                        .with_time(Duration::from_secs(10))
+                        .with_interval(Duration::from_secs(5))
+                        .with_retries(3),
+                );
+            }
+        }
+
         socket
             .send(Message::Text(handshake.to_string()))
             .map_err(|_| "Failed to send WebSocket handshake.".to_string())?;
 
-        // Helper to set non-blocking mode on the underlying TCP stream so we can drain
-        // intermediate server messages (such as {"status": "clause", ...}) during dictation
-        // without blocking audio packet streaming.
-        fn set_ws_nonblocking(socket: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, nonblocking: bool) {
-            match socket.get_mut() {
-                tungstenite::stream::MaybeTlsStream::Plain(s) => {
-                    let _ = s.set_nonblocking(nonblocking);
-                }
-                tungstenite::stream::MaybeTlsStream::NativeTls(s) => {
-                    let _ = s.get_mut().set_nonblocking(nonblocking);
-                }
-                _ => {}
-            }
-        }
+        // ── IMPORTANT: We keep the socket in BLOCKING mode the entire time.
+        //    Non-blocking mode was removed because tungstenite's native-tls backend
+        //    does not support non-blocking I/O correctly: a TLS record split across
+        //    two kernel reads returns WouldBlock from send(), which tungstenite
+        //    surfaces as an I/O error instead of retrying — crashing the session.
+        //
+        //    Instead: we send a WebSocket Ping frame every PING_INTERVAL_SECS to
+        //    keep the tunnel alive, and we only read from the socket in the final
+        //    phase after the stop frame is sent.
 
-        // Set non-blocking mode for the active recording phase
-        set_ws_nonblocking(&mut socket, true);
-
-        // Helper to drain any pending incoming WebSocket frames from the server
-        let drain_incoming = |sock: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>| -> Result<Option<FinalTranscriptResult>, String> {
-            loop {
-                match sock.read() {
-                    Ok(Message::Text(txt)) => {
-                        if let Ok(Some(res)) = extract_final_transcript(&txt) {
-                            return Ok(Some(res));
-                        }
-                    }
-                    Ok(Message::Close(_)) => {
-                        return Err("WebSocket closed unexpectedly by server.".to_string());
-                    }
-                    Ok(_) => {}
-                    Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        break;
-                    }
-                    Err(e) => {
-                        return Err(format!("WebSocket read error: {}", e));
-                    }
-                }
-            }
-            Ok(None)
-        };
+        let mut last_ping = Instant::now();
+        let mut packets_sent_ws = 0usize;
+        let mut bytes_sent_ws = 0usize;
 
         while let Ok(ev) = rx.recv() {
-            // Drain any pending server messages (clauses, keepalives, or early finals)
-            if let Some(res) = drain_incoming(&mut socket)? {
-                let _ = socket.close(None);
-                return Ok(Some(res));
+            // ── Periodic WebSocket Ping to keep tunnel alive ──────────────────
+            if last_ping.elapsed() >= Duration::from_secs(PING_INTERVAL_SECS) {
+                // A Ping frame is tiny (< 10 bytes) and keeps every NAT/tunnel alive.
+                // The server (FastAPI/uvicorn) will auto-reply with a Pong.
+                // We intentionally do NOT read the Pong here — we just flush Pings
+                // into the outgoing buffer.  Tungstenite will transparently handle
+                // any incoming Pong the next time we call socket.read().
+                let _ = socket.send(Message::Ping(vec![]));
+                last_ping = Instant::now();
             }
 
             match ev {
                 WsEvent::Packet(data) => {
+                    bytes_sent_ws += data.len();
                     if let Err(send_err) = socket.send(Message::Binary(data)) {
-                        // Restore blocking to attempt to read any final error message
-                        set_ws_nonblocking(&mut socket, false);
-                        while let Ok(msg) = socket.read() {
-                            if let Message::Text(txt) = msg {
-                                if let Err(server_err) = extract_final_transcript(&txt) {
-                                    return Err(server_err);
-                                }
-                            }
-                        }
-                        return Err(format!("WebSocket send failed ({}).", send_err));
+                        return Err(format!("WebSocket send failed ({}). Check your network connection.", send_err));
                     }
+                    packets_sent_ws += 1;
                 }
-                WsEvent::Stop { packets, bytes } => {
-                    let stop_frame = build_stop_frame(packets, bytes);
+                WsEvent::Stop => {
+                    let stop_frame = build_stop_frame(packets_sent_ws, bytes_sent_ws);
                     let _ = socket.send(Message::Text(stop_frame.to_string()));
                     break;
                 }
             }
         }
 
-        // Dictation recording stopped; restore blocking mode to wait for final transcript
-        set_ws_nonblocking(&mut socket, false);
-
+        // ── Wait up to 30s for the final transcript from the server ───────────
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             match socket.read() {
@@ -698,6 +802,11 @@ fn run_dictation_session() {
                         return Err(e);
                     }
                 },
+                Ok(Message::Ping(payload)) => {
+                    // Respond to server pings (required by RFC 6455)
+                    let _ = socket.send(Message::Pong(payload));
+                }
+                Ok(Message::Pong(_)) => continue, // discard our own ping replies
                 Ok(Message::Close(_)) | Err(_) => break,
                 _ => continue,
             }
@@ -712,14 +821,43 @@ fn run_dictation_session() {
     let mut bytes_sent = 0usize;
     let mut recorded_pcm: Vec<u8> = Vec::new();
     let mut buf = [0u8; 1024];
+    let mut warning_played = false;
 
     while !STOP_REQUESTED.load(Ordering::SeqCst) {
-        if started.elapsed() >= Duration::from_secs(300) {
+        let elapsed = started.elapsed();
+
+        // ── 5-minute hard auto-cutoff ─────────────────────────────────────────
+        if elapsed >= Duration::from_secs(MAX_DICTATION_SECS) {
+            // Play triple-ding auto-stop sound and show overlay notification
+            sound_auto_stop();
+            #[cfg(target_os = "linux")]
+            crate::native_overlay::update_state(
+                "listening".to_string(),
+                true,
+                elapsed.as_millis() as u64,
+                vec![0.18; 10],
+                Some("5-minute limit reached — stopping.".to_string()),
+            );
             break;
         }
+
+        // ── 4-minute warning ──────────────────────────────────────────────────
+        if !warning_played && elapsed >= Duration::from_secs(WARNING_SECS) {
+            warning_played = true;
+            sound_warning();
+            #[cfg(target_os = "linux")]
+            crate::native_overlay::update_state(
+                "listening".to_string(),
+                true,
+                elapsed.as_millis() as u64,
+                vec![0.18; 10],
+                Some("1 minute remaining".to_string()),
+            );
+        }
+
         match stdout.read_exact(&mut buf) {
             Ok(()) => {
-                if recorded_pcm.len() < 16_000 * 2 * 300 {
+                if recorded_pcm.len() < 16_000 * 2 * (MAX_DICTATION_SECS as usize) {
                     recorded_pcm.extend_from_slice(&buf);
                 }
                 if tx.send(WsEvent::Packet(buf.to_vec())).is_err() {
@@ -761,10 +899,7 @@ fn run_dictation_session() {
         );
     }
 
-    let _ = tx.send(WsEvent::Stop {
-        packets: packets_sent,
-        bytes: bytes_sent,
-    });
+    let _ = tx.send(WsEvent::Stop);
     drop(tx);
 
     let ws_result = ws_handle
@@ -773,6 +908,52 @@ fn run_dictation_session() {
 
     match ws_result {
         Err(err) => {
+            // ── IMPORTANT: Save the recorded audio even on error so the user can
+            //    re-transcribe from History — no dictation is ever silently lost.
+            if !recorded_pcm.is_empty() {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let id = format!("native-err-{}", now_ms);
+                if let Some(audio_dir) = pending_audio_dir() {
+                    if std::fs::create_dir_all(&audio_dir).is_ok() {
+                        let file_name = format!("{}.wav", id);
+                        let wav_bytes = encode_wav_from_pcm(&recorded_pcm, 16000, 1, 16);
+                        let _ = std::fs::write(audio_dir.join(&file_name), &wav_bytes);
+                        prune_pending_audio_dir(&audio_dir, 15);
+                        // Log a stub history entry with the error so the UI shows it
+                        use std::io::Write;
+                        if let Some(hist_path) = pending_history_path() {
+                            if let Some(parent) = hist_path.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let entry = json!({
+                                "id": id,
+                                "text": "",
+                                "rawText": "",
+                                "audioFile": file_name,
+                                "numWords": 0,
+                                "durationMs": started.elapsed().as_millis() as u64,
+                                "timestamp": now_ms,
+                                "styleUsed": style_preset,
+                                "contextUsed": app_category,
+                                "appTag": if app_name.is_empty() { "General" } else { &app_name },
+                                "flagged": false,
+                                "fillerRemovedCount": 0,
+                                "correctionsAppliedCount": 0,
+                                "language": "en",
+                                "error": err
+                            });
+                            if let Ok(mut f) = std::fs::OpenOptions::new()
+                                .create(true).append(true).open(&hist_path)
+                            {
+                                let _ = writeln!(f, "{}", entry);
+                            }
+                        }
+                    }
+                }
+            }
             show_error_and_hide(&err);
             return;
         }
@@ -780,6 +961,7 @@ fn run_dictation_session() {
             let duration_ms = started.elapsed().as_millis() as u64;
             append_pending_history(&res, &app_name, app_category, &style_preset, duration_ms, &recorded_pcm);
             let _ = crate::paste_text(res.text);
+            sound_done();
             #[cfg(target_os = "linux")]
             crate::native_overlay::update_state(
                 "done".to_string(),

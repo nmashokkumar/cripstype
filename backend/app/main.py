@@ -255,9 +255,21 @@ async def ws_stream_transcribe(websocket: WebSocket) -> None:
     dictionary: List[Dict[str, Any]] = []
     language = "en"
 
+    # Maximum seconds to wait for any single message frame before treating the
+    # connection as stale.  This is longer than the client's 5-minute hard cutoff
+    # + 30s final-transcript window so a healthy session is never cut short, but
+    # a crashed client that disappears without a close frame is cleaned up quickly.
+    WS_RECEIVE_TIMEOUT = 360.0  # 6 minutes
+
     try:
         while True:
-            message = await websocket.receive()
+            try:
+                message = await asyncio.wait_for(
+                    websocket.receive(), timeout=WS_RECEIVE_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                logger.warning("WebSocket session timed out waiting for client frame — closing.")
+                break
             if message["type"] == "websocket.disconnect":
                 break
 
