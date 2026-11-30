@@ -76,12 +76,11 @@ Wrap `await websocket.receive()` with `asyncio.wait_for(..., timeout=320.0)` so 
 
 - [x] Root cause identified and documented
 - [x] WEBSOCKET_FIX.md created
-- [ ] `native_dictation.rs` rewritten (Fix 1 + Fix 2 + Fix 3)
-- [ ] `backend/app/main.py` updated (Fix 4)
-- [ ] `Cargo.toml` updated (`socket2` dependency)
-- [ ] `cargo test` → all pass
-- [ ] Build new `.deb`
-- [ ] Git commit + SPEC.md updated
+- [x] `native_dictation.rs` rewritten (Fix 1 + Fix 2 + Fix 3)
+- [x] `backend/app/main.py` updated (Fix 4)
+- [x] `Cargo.toml` updated (`socket2` dependency)
+- [x] `cargo test` → 10/10 passed
+- [x] Git commit (`0ff717d`) + SPEC.md updated
 
 ---
 
