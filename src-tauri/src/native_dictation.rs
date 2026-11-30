@@ -759,14 +759,59 @@ fn run_dictation_session() {
         let mut packets_sent_ws = 0usize;
         let mut bytes_sent_ws = 0usize;
 
+        #[cfg(unix)]
+        let ws_raw_fd: Option<std::os::unix::io::RawFd> = {
+            use std::os::unix::io::AsRawFd;
+            match socket.get_ref() {
+                tungstenite::stream::MaybeTlsStream::Plain(s) => Some(s.as_raw_fd()),
+                tungstenite::stream::MaybeTlsStream::NativeTls(s) => Some(s.get_ref().as_raw_fd()),
+                _ => None,
+            }
+        };
+
+        #[cfg(unix)]
+        let has_readable_bytes = |fd: std::os::unix::io::RawFd| -> bool {
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // Non-blocking poll (timeout = 0) on blocking socket:
+            // only call socket.read() when kernel buffer actually has bytes.
+            unsafe { libc::poll(&mut pfd, 1, 0) > 0 && (pfd.revents & libc::POLLIN) != 0 }
+        };
+
         while let Ok(ev) = rx.recv() {
+            // ── Drain any incoming server frames (Ping, Pong, ready, clause) ──
+            //    This keeps tungstenite's RFC 6455 Ping/Pong alive so the server
+            //    or proxy never closes the connection for missed heartbeats.
+            #[cfg(unix)]
+            if let Some(fd) = ws_raw_fd {
+                while has_readable_bytes(fd) {
+                    match socket.read() {
+                        Ok(Message::Text(txt)) => {
+                            if let Ok(Some(res)) = extract_final_transcript(&txt) {
+                                let _ = socket.close(None);
+                                return Ok(Some(res));
+                            }
+                        }
+                        Ok(Message::Ping(payload)) => {
+                            let _ = socket.send(Message::Pong(payload));
+                        }
+                        Ok(Message::Pong(_)) => {}
+                        Ok(Message::Close(_)) => {
+                            return Err("WebSocket closed by server.".to_string());
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            return Err(format!("WebSocket read error: {}", e));
+                        }
+                    }
+                }
+            }
+
             // ── Periodic WebSocket Ping to keep tunnel alive ──────────────────
             if last_ping.elapsed() >= Duration::from_secs(PING_INTERVAL_SECS) {
-                // A Ping frame is tiny (< 10 bytes) and keeps every NAT/tunnel alive.
-                // The server (FastAPI/uvicorn) will auto-reply with a Pong.
-                // We intentionally do NOT read the Pong here — we just flush Pings
-                // into the outgoing buffer.  Tungstenite will transparently handle
-                // any incoming Pong the next time we call socket.read().
                 let _ = socket.send(Message::Ping(vec![]));
                 last_ping = Instant::now();
             }
