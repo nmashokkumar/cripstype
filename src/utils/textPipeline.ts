@@ -318,7 +318,7 @@ const TYPING_BASELINE_WPM = 42;
 
 export function computeInsights(
   entries: HistoryEntry[],
-  daysRange: 7 | 30 = 7,
+  daysRange: number = 7,
   nowMs: number = Date.now()
 ): InsightsSummary {
   // Build day-key set for the selected range window (Last 7 days or Last 30 days)

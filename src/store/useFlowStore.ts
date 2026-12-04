@@ -220,7 +220,7 @@ function loadInitialSettings(): AppSettings {
     DEFAULT_SETTINGS
   );
   let serverUrl = (raw.serverUrl || '').trim();
-  if (!serverUrl || serverUrl.includes('instabox.tech')) {
+  if (!serverUrl) {
     serverUrl = getDefaultServerUrl();
   }
   const silenceTimeoutSec =

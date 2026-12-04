@@ -19,21 +19,29 @@ export function InsightsPage() {
   const [deviceFilter, setDeviceFilter] = useState<'all' | 'android' | 'desktop'>('all');
   const [serverData, setServerData] = useState<ServerInsightsResponse | null>(null);
 
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    const onFocus = () => setRefreshTick((t) => t + 1);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     fetchServerInsights({
-      baseUrl: settings.backendUrl,
+      baseUrl: settings.serverUrl,
       apiKey: settings.apiKey,
       rangeDays: range,
       deviceFilter,
       appDevice: 'desktop',
     }).then((res) => {
-      if (!cancelled && res) setServerData(res);
+      if (!cancelled) setServerData(res);
     });
     return () => {
       cancelled = true;
     };
-  }, [settings.backendUrl, settings.apiKey, range, deviceFilter, history.length]);
+  }, [settings.serverUrl, settings.apiKey, range, deviceFilter, history.length, refreshTick]);
 
   const localSummary = useMemo(() => {
     if (deviceFilter === 'android') {
