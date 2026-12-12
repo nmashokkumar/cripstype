@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="public/assets/aistudio/Gemini_Generated_Image_3etv6o3etv6o3etv_ffa8070d.png" alt="CrispType Logo" width="220" />
+<img src="https://github.com/nmashokkumar/cripstype/blob/391e60a183d3b8713b80f0aa685edf2f906916e3/public/assets/crisptype-logo-full.png" alt="CrispType Logo" width="220" />
 
 # CrispType
 
