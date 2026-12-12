@@ -1,28 +1,31 @@
 <div align="center">
 
-<img src="public/assets/aistudio/Gemini_Generated_Image_3etv6o3etv6o3etv_ffa8070d.png" alt="CrispType Logo" width="260" />
+<img src="public/assets/aistudio/Gemini_Generated_Image_3etv6o3etv6o3etv_ffa8070d.png" alt="CrispType Logo" width="220" />
 
 # CrispType
 
-**Ultra-lightweight, privacy-first, context-aware voice dictation for Linux, Windows 11, and Android.**
+**Lightweight, privacy-first, context-aware voice dictation across Linux Desktop and Android.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/<your-org>/crisptype/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+![Status: Personal Project](https://img.shields.io/badge/Status-Personal%20Project-orange)
+![Desktop: Tauri v2 + React 19](https://img.shields.io/badge/Desktop-Tauri%20v2%20%7C%20React%2019-blue)
+![Android: Kotlin + Jetpack Compose](https://img.shields.io/badge/Android-Kotlin%20%7C%20Compose-3DDC84)
+![Backend: FastAPI + ONNX](https://img.shields.io/badge/Backend-FastAPI%20%7C%20ONNX-009688)
 
 </div>
 
+> [!NOTE]
+> CrispType is currently a **personal project under active development** and is not yet open-sourced or distributed publicly. This README documents the architecture, engineering design, and current progress.
+
 ---
 
-## Why CrispType?
+## Overview
 
-Most open-source dictation tools force your laptop to load gigabytes of local AI models into RAM and GPU memory. **CrispType separates the lightweight client (<100 MB RAM) from the AI inference server**:
+Most voice dictation tools load multi-gigabyte speech and language models directly onto your laptop or phone, draining battery and memory. **CrispType splits the workload**:
 
-- **Ultra-lightweight client:** Runs quietly in your system tray on Ubuntu/Debian Linux (`.deb` / `.AppImage`), Windows 11 (`.exe`), and Android (`.apk`). Press your global hotkey anywhere and dictate over any app.
-- **Two-stage AI pipeline on your own server:**
-  1. **Silero VAD (Native C++17 / ONNX)** strips silence, fan noise, and breathing pauses.
-  2. **NVIDIA Parakeet TDT / Faster-Whisper / SeamlessM4T v2** converts speech to accurate raw text.
-  3. **Llama 3.2 (Layer 2 Context Polisher)** removes verbal fillers (`um`, `uh`, `you know`), resolves spoken self-corrections (*"Thursday, actually no Friday"* → *"Friday"*), applies your personal dictionary, and adapts tone to the active app (formal in Gmail/Outlook, casual in Slack/Teams, very casual in WhatsApp/Telegram).
-- **Live dictation productivity insights:** Tracks words dictated, filler words removed, and real time saved compared to an average **42–46 WPM** typing baseline.
+- **Thin clients** stay fast and lightweight in the background on Linux and Android.
+- **A private self-hosted inference backend** handles voice activity detection, streaming speech-to-text, and LLM cleanup.
+
+Press a hotkey on desktop or tap the floating pill on Android to dictate directly into any app with context-aware formatting, personal dictionary matching, and local dictation history.
 
 ---
 
@@ -30,126 +33,132 @@ Most open-source dictation tools force your laptop to load gigabytes of local AI
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  CrispType Lightweight Client (<100 MB RAM · Tauri v2 + React + TS)     │
-│  Linux (.deb / .AppImage) · Windows 11 (.exe) · Android (.apk)          │
+│  Clients (Linux Desktop & Android)                                      │
+│  16 kHz Int16 PCM streaming · Local WAV history · Dictionary & Styles   │
 │                                                                         │
-│  Global Hotkey -> 16 kHz Int16 PCM (32 ms frames) -> WSS + API Key      │
-│  Auto-Paste (X11 / Wayland / Win32) with automatic clipboard fallback   │
+│  • Linux:   Tauri v2 (Rust + pure GTK3 overlay/daemon) + React 19 / TS  │
+│  • Android: Kotlin + Jetpack Compose + isolated :accessibility IPC      │
 └───────────────────────────────────┬─────────────────────────────────────┘
-                                    │ WSS / HTTPS (Zero URL-key leakage)
+                                    │ Encrypted WebSocket / HTTPS
+                                    │ (Auth via header/handshake only)
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  CrispType Self-Hosted Backend (FastAPI + Native C++17 Silero VAD)      │
+│  Private Self-Hosted Backend (FastAPI + Uvicorn)                        │
 │                                                                         │
-│  [Auth + Rate Limit] -> [Silero VAD] -> [Parakeet / Whisper STT]        │
-│                                              │                          │
-│                                              ▼                          │
-│                     [Llama 3.2 Layer 2 Refiner (<transcript> isolated)] │
-│                                              │                          │
-│                     Zero-Retention Memory Wipe -> Polished Text JSON    │
+│  [Auth] ─► [Silero VAD] ─► [Streaming ASR (Parakeet / Whisper)]         │
+│                                      │                                  │
+│                                      ▼                                  │
+│            [Layer 2 LLM Cleanup (<transcript> prompt isolation)]        │
+│                                      │                                  │
+│            In-memory processing ─► Cleaned text returned to client      │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
----
+### Core Components
 
-## Privacy & Security Guarantees
-
-- **Zero Audio Retention:** Incoming PCM streams are processed strictly in RAM and zeroed/cleared inside `finally` blocks. Uploaded audio containers are decoded via allowlisted extensions and deleted immediately in `finally`.
-- **No Transcript Logging:** Production servers never log raw or formatted user speech.
-- **Prompt-Injection Isolation:** Raw STT transcripts are wrapped inside strict `<transcript>...</transcript>` delimiters so spoken commands cannot override Layer 2 formatting rules.
-- **API Key Protection:** Clients authenticate via `Authorization: Bearer <API_KEY>` (HTTP) or encrypted-over-WSS JSON handshake frames (never in URL query strings).
-- **Local-Only History:** Dictation history, personal dictionary, and WPM insights remain strictly on your device.
+| Component | Stack | Role |
+| :--- | :--- | :--- |
+| **Linux Desktop App** | React 19, TypeScript, Zustand, IndexedDB (`idb`), Tauri v2 (Rust + GTK3) | Global shortcut daemon, floating recording overlay, Wayland (AT-SPI2) / X11 active-app context detection, audio feedback cues, and local FIFO history. |
+| **Android App** | Kotlin, Jetpack Compose (`minSdk 34`, `targetSdk 36`), `OkHttp`, R8 | Keyboard-aware floating dictation pill, live waveform, direct auto-paste via Accessibility IPC with clipboard fallback, snooze gestures, and full Insights/Dictionary/Style UI. |
+| **Inference Backend** | Python FastAPI, Uvicorn, Silero VAD (C++17 / ONNX), `sherpa-onnx` / Faster-Whisper, local LLM (`Qwen2.5` / `Llama`) | Real-time WebSocket PCM transcription, batch re-transcription, and Layer 2 cleanup with zero persistent audio retention. |
 
 ---
 
-## Quick Start: Self-Host the Backend (1 Command)
+## Key Features
 
-Clone the repository onto any Ubuntu/Debian Linux machine, GPU box, or cloud VM and run:
+### Cross-Platform Dictation
+- **Two-stage AI pipeline:** Silero VAD removes silence and background noise; streaming ASR transcribes speech; Layer 2 LLM removes filler words (`um`, `uh`, `you know`), resolves self-corrections, applies custom dictionary terms, and adapts tone to the active app.
+- **Short-utterance fast path:** Deterministic handling and phonetic dictionary correction for 1–2 word dictations without unnecessary LLM latency or refusals.
+- **Spoken formatting & word-retention guard:** Cleans up spoken emails and CLI flags while protecting against accidental sentence or word drops.
+- **Resilient streaming sessions:** Pre-open audio buffering prevents clipped opening words; TCP keepalives and periodic WebSocket pings prevent idle disconnects; 4-minute warning and 5-minute auto-cutoff with audio/haptic feedback.
+- **Productivity Insights:** Tracks words dictated, average speed vs. a typing baseline, estimated time saved, filler words removed, daily streaks, and most-used apps.
 
-```bash
-git clone https://github.com/<your-org>/crisptype.git
-cd crisptype/backend
-bash setup.sh
-```
+### Linux Desktop (`src/`, `src-tauri/`)
+- Pure GTK3 system tray daemon and always-on-top overlay with GNOME shortcut conflict guard.
+- Pure Rust sine-wave audio feedback tones (no external audio assets required).
+- Wayland AT-SPI2 active window detection with graceful clipboard fallback when synthetic paste is restricted.
+- Local 15-entry FIFO WAV audio history (`pending_audio/` + IndexedDB) so failed network calls never lose a dictation.
 
-`setup.sh` automatically:
-1. Installs `ffmpeg`, `cmake`, and Python virtual environment tools.
-2. Compiles the native C++17 Silero VAD library (`libsilero_vad.so`) and downloads `silero_vad.onnx`.
-3. Generates a cryptographically random `CRISPTYPE_API_KEY` inside `backend/.env`.
-4. Starts the server on port `8000` and prints your ready-to-paste **Server URL** and **API Key**.
+### Android (`android-app/`)
+- Floating pill appears **only when the soft keyboard is visible** and stays hidden on launchers, chat lists, and sensitive screens.
+- Live RMS waveform, haptic feedback, **10-minute drag-to-snooze**, **shake-to-unsnooze**, and 1-tap notification restore.
+- Isolated `:accessibility` service process communicating via `Messenger` / `Bundle` IPC with automatic recovery after task removal or device reboot.
+- Toggleable **Direct Auto-Paste** (with `ACTION_SET_TEXT` / `ACTION_PASTE` fallback) and **Clipboard Only** modes.
+- Full dark/light themed UI matching the desktop client: Dictation, Insights (7/30-day charts & streak heatmap), Dictionary, Style, and Diagnostics.
 
-### Optional: Use NVIDIA Parakeet + Llama 3.2 (Ollama)
+---
 
-```bash
-# Enable NVIDIA Parakeet TDT (ONNX Runtime)
-CRISPTYPE_ASR_ENGINE=parakeet bash setup.sh
-```
+## Privacy & Security Design
 
-To enable Layer 2 Llama 3.2 polishing, edit `backend/.env`:
-```env
-CRISPTYPE_LLM_URL=http://127.0.0.1:11434/v1
-CRISPTYPE_LLM_MODEL=llama3.2:3b
-```
+> [!IMPORTANT]
+> Dictation involves sensitive personal text and audio. CrispType is designed around strict minimization and isolation:
 
-### Or Run with Docker Compose
+- **Zero audio retention:** Audio frames are processed in memory and cleared immediately after transcription. Uploaded containers are cleaned up in `finally` blocks.
+- **No transcript logging:** Production server paths do not log raw or cleaned dictation text.
+- **Prompt-injection isolation:** Raw transcripts are wrapped inside `<transcript>...</transcript>` delimiters so dictated phrases cannot override cleanup instructions.
+- **No credentials in URLs:** Clients authenticate via request headers or WebSocket handshake frames — never query strings.
+- **Sensitive app blocking (Android):** Automatically hides the overlay and blocks dictation on banking/UPI apps, password inputs, and any `FLAG_SECURE` window. Android backups are disabled (`android:allowBackup="false"`), and cleartext traffic is blocked outside loopback.
+- **Local-first storage:** History audio, custom dictionary entries, and preferences stay on the user's device.
 
-```bash
-cd backend
-cp .env.example .env
-# Set a strong CRISPTYPE_API_KEY in .env
-docker compose up -d --build
+---
+
+## Repository Layout
+
+```text
+.
+├── src/                  # React 19 + TypeScript desktop UI, state, & services
+├── src-tauri/            # Tauri v2 Rust backend, GTK3 daemon/overlay, audio & WS client
+├── android-app/          # Native Kotlin + Jetpack Compose Android app
+├── backend/              # FastAPI inference server, C++17 Silero VAD bridge, LLM refiner
+├── server/               # Local Node/Express development server & tests
+└── public/               # Static assets & app branding
 ```
 
 ---
 
-## Quick Start: Install & Connect the Client
+## Local Development
 
-1. Download the latest installer from **GitHub Releases**:
-   - **Ubuntu / Debian Linux:** `CrispType_*.deb` or portable `CrispType_*.AppImage`
-   - **Windows 11:** `CrispType_*_x64-setup.exe`
-   - **Android:** `CrispType_*.apk`
-2. Open **CrispType → Settings → Server**, paste your **Server URL** and **API Key**, and click **Connect**.
-3. Press your global hotkey (default **`Ctrl + Alt + Space`**) from any app to start dictating!
+> [!TIP]
+> Configure your own private environment variables locally (for example via `.env` files). Never commit API keys, server endpoints, SSH details, or signing keystores.
 
-### Linux Wayland & X11 Auto-Paste Notes
-- **X11:** Uses `xclip` + `xdotool` (declared automatically in `.deb` dependencies).
-- **Wayland:** Uses `wl-clipboard` (`wl-copy`) + `wtype` (declared in `.deb` recommends). If your compositor restricts synthetic paste or active-window inspection, CrispType falls back gracefully to clipboard copy (`Copied to clipboard — press Ctrl+V to paste`) and `"General"` formatting without errors.
-
----
-
-## Build Locally From Source
-
-### Web / Node.js Dev Server
+### Desktop Web UI & Checks
 ```bash
 npm install
-npm run dev
+npm run dev       # Start local development server
+npm run lint      # TypeScript type check
+npm test          # Run unit test suites
+npm run build     # Build production frontend bundle
 ```
 
-### Linux Desktop Packages (`.deb` + `.AppImage`)
+### Linux Desktop Package (Tauri v2)
 ```bash
-sudo apt install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xclip xdotool
-npm install
 npx @tauri-apps/cli@^2 build --bundles deb,appimage
 ```
 
-### Run Tests & Checks
+### Android Release Build
 ```bash
-npm run lint
-npm test
-npm run build
+cd android-app
+./gradlew testDebugUnitTest assembleRelease
+```
+
+### Backend Server
+```bash
+cd backend
+cp .env.example .env
+# Edit .env locally with your own private settings
 ```
 
 ---
 
-## Roadmap
+## Status & Verification
 
-- [x] Lightweight Tauri v2 client with system tray, auto-start, and always-on-top floating popup
-- [x] Native C++17 Silero VAD + NVIDIA Parakeet / Faster-Whisper + Llama 3.2 Layer 2 pipeline
-- [x] Automated GitHub Actions releases for `.deb`, `.AppImage`, `.exe`, and `.apk`
-- [ ] Optional **CrispType Cloud** hosted mode (zero server setup for non-technical users, using the same `ConnectionProviderConfig` interface)
+Recent test results recorded during personal development:
 
----
+- **Desktop unit tests (`npm test`):** 43 / 43 passing
+- **Rust core tests (`cargo test`):** 10 / 10 passing
+- **Android unit tests (`DictationProtocolTest`):** 8 / 8 passing
 
-## License
-
-Released under the [MIT License](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for contributor and security guidelines.
+### Upcoming Work
+- [ ] Sync custom dictionary entries into the background Linux GTK shortcut daemon
+- [ ] Continued real-device tuning for Android battery persistence and sensitive-app edge cases
+- [ ] Polish self-hosting setup and documentation before considering any future public release
