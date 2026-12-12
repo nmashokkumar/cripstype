@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://github.com/nmashokkumar/cripstype/blob/391e60a183d3b8713b80f0aa685edf2f906916e3/public/assets/crisptype-logo-full.png" alt="CrispType Logo" width="220" />
+<img src="public/assets/crisptype-logo-full.png" alt="CrispType Logo" width="220" />
 
 # CrispType
 
